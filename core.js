@@ -27,8 +27,9 @@
   const BONUS_REMOVE = 12;
   const BLAST_REMOVE = 25;
   const ANT_SPEED_CELLS = 6; // grid cells per second at 1x (cozy base pace)
-  const SPAWN_BASE_MS = 200;
-  const SPAWN_MIN_MS = 90;
+  const ANT_APPROACH_CELLS = 6; // outside-board walk from the slot circle to the mat border
+  const SPAWN_BASE_MS = 180;
+  const SPAWN_MIN_MS = 80;
 
   const COLORS = {
     charcoal: { name: 'Charcoal', hex: '#3b3a44', light: '#5f5e6c', dark: '#24232b', ink: '#ffffff' },
@@ -164,7 +165,8 @@
   }
 
   function levelSize(level) {
-    const thresholds = [1, 4, 7, 11, 16, 22, 29, 37];
+    // Slightly steeper growth than before: bigger mandalas arrive a few levels sooner.
+    const thresholds = [1, 3, 6, 9, 13, 18, 24, 31];
     const sizes = [21, 25, 29, 33, 37, 41, 45, 49];
     let out = sizes[0];
     for (let i = 0; i < thresholds.length; i++) {
@@ -175,8 +177,8 @@
 
   function colorsForLevel(level) {
     // Start with five colours so the first boards already have buried colours
-    // that can clog slots; reach the full nine-colour palette by level 9.
-    return Math.min(9, 5 + Math.floor((level - 1) / 2));
+    // that can clog slots; reach the full nine-colour palette by level 8.
+    return Math.min(9, 5 + Math.floor(level / 2));
   }
 
   function layersForLevel(level) {
@@ -471,7 +473,7 @@
   function splitBatches(n, rng, level) {
     if (n <= 0) return [];
     if (n < 4) return [n];
-    const avg = Math.min(24, 8 + Math.floor(level / 3));
+    const avg = Math.min(20, 8 + Math.floor(level / 4));
     let k = Math.max(1, Math.round(n / avg));
     while (k > 1 && n < 4 * k) k--;
     while (n > 28 * k) k++;
@@ -554,12 +556,13 @@
     const takeExposed = [];
     const defer = [];
     // Lead row 0 with up to BASE_SLOTS buried singles while keeping at least
-    // one exposed colour in the playable row when one exists.
+    // two exposed colours in the playable row when they exist.
     let row0Free = 0;
     for (const cell of rows[0].cells) if (!cell) row0Free++;
     const buriedSingles = singles.filter(isBuried);
     const exposedSingles = singles.filter((p) => !isBuried(p));
-    const maxBuried = exposedSingles.length ? Math.min(BASE_SLOTS, Math.max(0, row0Free - 1)) : row0Free;
+    const wantExposed = Math.min(exposedSingles.length, Math.min(2, row0Free));
+    const maxBuried = Math.min(BASE_SLOTS, Math.max(0, row0Free - wantExposed));
     for (const p of buriedSingles) {
       if (takeBuried.length < maxBuried) takeBuried.push(p);
     }
@@ -629,12 +632,12 @@
     // Links happen occasionally, not on every circle or every level. Keep
     // enough singles for the first row and for digging.
     const groupRoll = rng.next();
-    const hasGroups = level === 2 || groupRoll < Math.min(0.8, 0.55 + (level - 2) * 0.008);
+    const hasGroups = level === 2 || groupRoll < Math.min(0.86, 0.58 + (level - 2) * 0.008);
     if (hasGroups) {
-      const frac = Math.min(0.24, 0.08 + (level - 2) * 0.005);
+      const frac = Math.min(0.26, 0.09 + (level - 2) * 0.005);
       const maxGrouped = Math.min(Math.floor(all.length * 0.26), Math.max(0, all.length - TRAY_COLUMNS));
       const targetGrouped = Math.min(maxGrouped, Math.max(2, Math.round(all.length * frac)));
-      const tripleShare = level >= 4 ? Math.min(0.3, 0.12 + (level - 4) * 0.01) : 0;
+      const tripleShare = level >= 3 ? Math.min(0.34, 0.14 + (level - 3) * 0.01) : 0;
       const requireMix = level >= 3;
       const pool = rng.shuffle(all);
       let grouped = 0;
@@ -2028,19 +2031,18 @@
     let head = 0;
     let tail = 0;
 
-    let start = slot.entry;
-    if (state.grid[start] !== 0 || !access.reachable[start]) {
-      start = -1;
-      for (let i = 0; i < n; i++) {
-        if (state.grid[i] === 0 && access.reachable[i]) {
-          start = i;
-          break;
-        }
-      }
-      if (start < 0) return false;
+    // Every empty cell on the outer border ring is a valid way onto the board.
+    // Seeding the flood fill with all of them lets each ant enter from the
+    // border cell closest to the block it is after instead of a fixed gate.
+    for (let i = 0; i < n; i++) {
+      const x = i % w;
+      const y = (i / w) | 0;
+      if (x !== 0 && y !== 0 && x !== w - 1 && y !== h - 1) continue;
+      if (state.grid[i] !== 0 || !access.reachable[i]) continue;
+      dist[i] = 0;
+      queue[tail++] = i;
     }
-    dist[start] = 0;
-    queue[tail++] = start;
+    if (tail === 0) return false;
     while (head < tail) {
       const cur = queue[head++];
       const x = cur % w;
@@ -2120,8 +2122,9 @@
     let guard = 0;
     while (cur !== -1 && guard < n + 5) {
       path.push(cur);
-      if (cur === start) break;
-      cur = parent[cur];
+      const prev = parent[cur];
+      if (prev === -1) break;
+      cur = prev;
       guard++;
     }
     path.reverse();
@@ -2136,6 +2139,7 @@
       color,
       target: bestCell,
       path,
+      leadIn: ANT_APPROACH_CELLS,
       progress: 0,
     };
     state.ants.push(ant);
@@ -2147,6 +2151,7 @@
       color,
       target: bestCell,
       path: path.slice(),
+      leadIn: ant.leadIn,
       count: slot.count - 1,
     });
     return true;
@@ -2163,7 +2168,7 @@
     for (let i = state.ants.length - 1; i >= 0; i--) {
       const ant = state.ants[i];
       ant.progress += advance;
-      const steps = ant.path.length - 1;
+      const steps = ant.path.length - 1 + (ant.leadIn || 0);
       if (ant.progress >= steps) {
         const target = ant.target;
         state.reserved[target] = 0;
@@ -2178,6 +2183,7 @@
             color,
             cell: target,
             path: ant.path.slice(),
+            leadIn: ant.leadIn || 0,
           });
           boardChanged = true;
         } else {

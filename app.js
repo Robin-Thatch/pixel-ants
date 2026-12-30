@@ -11,7 +11,7 @@
 
   const STORAGE_KEY = 'pixel-ants-state-v1';
   const BOOSTER_LABELS = { bonus: 'Bonus Ants', autoload: 'Auto-Load', quick: 'Quick Finish', blast: 'Ant Blast', slot: 'Extra Slot' };
-  const SPAWN_FLIGHT_MS = 240; // ants fly out of their slot circle for this long
+  const RETURN_SPEED_CELLS = 14; // carrying ants walk back to the hole at this pace (cells/s at 1x)
 
   // ---------------------------------------------------------------------------
   // Small helpers
@@ -336,27 +336,18 @@
     c.stroke();
     c.restore();
 
-    // Dotted ant-trail entry marks around the mat edge
-    const dotR = Math.max(1, v.cell * 0.11);
-    for (let si = 0; si < state.slotCount; si++) {
-      const entry = Core.entryCell(state.w, state.h, si);
-      const ex = entry % state.w;
-      const ey = Math.floor(entry / state.w);
-      // Trail from the mat edge cell inwards two cells
-      let dx = 0;
-      let dy = 0;
-      if (ex === 0) dx = 1;
-      else if (ex === state.w - 1) dx = -1;
-      else if (ey === 0) dy = 1;
-      else dy = -1;
-      for (let step = 0; step < 3; step++) {
-        const cx = v.matX + (ex + 0.5 + dx * step * 0.55) * v.cell;
-        const cy = v.matY + (ey + 0.5 + dy * step * 0.55) * v.cell;
-        c.beginPath();
-        c.arc(cx, cy, dotR * (1 - step * 0.18), 0, Math.PI * 2);
-        c.fillStyle = 'rgba(86, 46, 30, ' + (0.42 - step * 0.11) + ')';
-        c.fill();
-      }
+    // Dotted ant road that runs around the mat edge: ants use it to walk from
+    // their slot circle to the board and on to the hole.
+    const dotR = Math.max(1, v.cell * 0.1);
+    const road = roadOffset();
+    const roadLen = 2 * (v.matW + v.matH);
+    const dots = Math.max(16, Math.round(roadLen / Math.max(4 * v.dpr, v.cell * 0.85)));
+    for (let i = 0; i < dots; i++) {
+      const pt = perimeterPoint(i / dots, road);
+      c.beginPath();
+      c.arc(pt.x, pt.y, dotR, 0, Math.PI * 2);
+      c.fillStyle = 'rgba(92, 52, 34, 0.2)';
+      c.fill();
     }
   }
 
@@ -443,8 +434,7 @@
     const vis = {
       pops: [],
       returnAnts: [],
-      emerging: new Map(),
-      slotFlyers: [],
+      approach: new Map(),
       particles: [],
       particleCursor: 0,
       ambient: [],
@@ -541,17 +531,45 @@
 
   function spawnReturnAnt(ev) {
     if (!visual || !ev.path || ev.path.length < 2) return;
-    const path = ev.path.slice().reverse();
     visual.returnAnts.push({
-      path: path,
+      cells: ev.path.slice().reverse(),
       progress: 0,
       color: ev.color,
-      cell: ev.cell,
-      slotIndex: ev.slotIndex,
-      batchId: ev.batchId,
       phase: Math.random() * 10,
+      line: null,
     });
     if (visual.returnAnts.length > 48) visual.returnAnts.shift();
+  }
+
+  function spawnHolePuff(colorKey) {
+    if (!visual || !view) return;
+    const col = colorKey && Core.COLORS[colorKey] ? Core.COLORS[colorKey] : null;
+    const count = reducedMotion ? 1 : 4;
+    for (let i = 0; i < count; i++) {
+      let p = null;
+      for (let k = 0; k < visual.particles.length; k++) {
+        const cand = visual.particles[(visual.particleCursor + k) % visual.particles.length];
+        if (!cand.active) {
+          p = cand;
+          visual.particleCursor = (visual.particleCursor + k + 1) % visual.particles.length;
+          break;
+        }
+      }
+      if (!p) continue;
+      const ang = Math.random() * Math.PI * 2;
+      const spd = (0.01 + Math.random() * 0.03) * view.cell;
+      p.active = true;
+      p.x = view.holeCx + (Math.random() - 0.5) * view.holeRx * 0.8;
+      p.y = view.holeCy + (Math.random() - 0.5) * view.holeRy * 0.6;
+      p.vx = Math.cos(ang) * spd;
+      p.vy = Math.sin(ang) * spd - view.cell * 0.01;
+      p.maxLife = 220 + Math.random() * 140;
+      p.life = p.maxLife;
+      p.size = Math.max(1.5, view.cell * 0.12);
+      p.color = col ? (Math.random() < 0.5 ? col.hex : col.dark) : '#6b625c';
+      p.rot = Math.random() * Math.PI;
+      p.vr = (Math.random() - 0.5) * 0.02;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -594,9 +612,9 @@
   }
 
   function flyerWidthPx() {
-    if (!view) return 14;
+    if (!view) return 12;
     const sCss = antSize() / view.dpr;
-    return clamp(sCss * 2.4, 12, 26);
+    return clamp(sCss * 1.9, 10, 20);
   }
 
   function createFlyerEl(bodyHex, crumbHex) {
@@ -619,43 +637,172 @@
     if (el && el.parentNode) el.parentNode.removeChild(el);
   }
 
-  function launchSlotFlyer(from, slotIndex, colorKey, batchId) {
-    if (!visual || !view || reducedMotion) return;
-    const col = Core.COLORS[colorKey];
-    const el = createFlyerEl(antTint(colorKey), col ? col.hex : '#fff');
-    const flyer = {
-      el: el,
-      from: { x: from.x, y: from.y },
-      slotIndex: slotIndex,
-      batchId: batchId,
-      t: 0,
-      lastAnchor: slotAnchor(slotIndex) || from,
-    };
-    placeFlyer(el, from.x, from.y, 0);
-    visual.slotFlyers.push(flyer);
+  // ---------------------------------------------------------------------------
+  // Ant routes: slot circle -> ant road around the mat -> board -> hole
+  // ---------------------------------------------------------------------------
+
+  function viewToCanvas(x, y) {
+    const rect = canvas.getBoundingClientRect();
+    const dpr = view ? view.dpr : 1;
+    return { x: (x - rect.left) * dpr, y: (y - rect.top) * dpr };
   }
 
-  // Active-slot compaction can renumber slots while ants and crumb flights are
-  // in the air. Point those visuals at their batch's new slot index.
-  function syncSlotVisualIndices() {
-    if (!state || !visual) return;
-    const slotByBatch = new Map();
-    for (let i = 0; i < state.slotCount; i++) {
-      const s = state.slots[i];
-      if (s) slotByBatch.set(s.batchId, i);
+  // Offset of the "ant road" that runs just outside the mat silhouette.
+  function roadOffset() {
+    if (!view) return 4;
+    return Math.max(2 * view.dpr, Math.min(view.margin * 0.62, view.cell * 0.6));
+  }
+
+  function perimeterLength() {
+    return 2 * (view.matW + view.matH);
+  }
+
+  // Perimeter parameter (0..1, clockwise from the mat's top-left corner) that
+  // is closest to a canvas-space point.
+  function perimeterTFor(px, py) {
+    const v = view;
+    const left = v.matX;
+    const top = v.matY;
+    const right = v.matX + v.matW;
+    const bottom = v.matY + v.matH;
+    const P = perimeterLength();
+    const cx = clamp(px, left, right);
+    const cy = clamp(py, top, bottom);
+    const options = [
+      { t: cx - left, d: Math.hypot(px - cx, py - top) },
+      { t: v.matW + (cy - top), d: Math.hypot(px - right, py - cy) },
+      { t: v.matW + v.matH + (right - cx), d: Math.hypot(px - cx, py - bottom) },
+      { t: 2 * v.matW + v.matH + (bottom - cy), d: Math.hypot(px - left, py - cy) },
+    ];
+    let best = options[0];
+    for (let i = 1; i < options.length; i++) if (options[i].d < best.d) best = options[i];
+    return ((best.t / P) % 1 + 1) % 1;
+  }
+
+  // Where on the ant road an ant steps off the mat for a given border cell.
+  // Cells on the outer ring have up to two candidate edges (corners); pick the
+  // one nearest `preferT` along the road.
+  function cellEdgeT(cellIdx, preferT) {
+    const v = view;
+    const x = cellIdx % state.w;
+    const y = Math.floor(cellIdx / state.w);
+    const X = v.matX + (x + 0.5) * v.cell;
+    const Y = v.matY + (y + 0.5) * v.cell;
+    const P = perimeterLength();
+    const raw = [];
+    if (x === 0) raw.push(2 * v.matW + v.matH + (v.matY + v.matH - Y));
+    if (y === 0) raw.push(X - v.matX);
+    if (x === state.w - 1) raw.push(v.matW + (Y - v.matY));
+    if (y === state.h - 1) raw.push(v.matW + v.matH + (v.matX + v.matW - X));
+    if (!raw.length) return perimeterTFor(X, Y);
+    let best = 0;
+    let bestD = Infinity;
+    for (const r of raw) {
+      const t = ((r / P) % 1 + 1) % 1;
+      let d = Math.abs(t - preferT);
+      if (d > 0.5) d = 1 - d;
+      if (d < bestD) {
+        bestD = d;
+        best = t;
+      }
     }
-    for (const ant of state.ants) {
-      const si = slotByBatch.get(ant.batchId);
-      if (si == null) continue;
-      const fl = visual.emerging.get(ant.id);
-      if (fl) fl.slotIndex = si;
+    return best;
+  }
+
+  // Walk along the road from t0 to t1 the short way round, keeping corners.
+  function roadArc(t0, t1) {
+    const v = view;
+    const P = perimeterLength();
+    let delta = ((t1 - t0) % 1 + 1) % 1;
+    let dir = 1;
+    if (delta > 0.5) {
+      delta = 1 - delta;
+      dir = -1;
     }
-    for (const ra of visual.returnAnts) {
-      if (ra.batchId != null && slotByBatch.has(ra.batchId)) ra.slotIndex = slotByBatch.get(ra.batchId);
+    const corners = [0, v.matW / P, (v.matW + v.matH) / P, (2 * v.matW + v.matH) / P];
+    const stops = [{ rel: 0, t: t0 }];
+    for (const c of corners) {
+      for (let pad = -1; pad <= 1; pad++) {
+        const tc = c + pad;
+        const rel = dir > 0 ? tc - t0 : t0 - tc;
+        if (rel > 1e-6 && rel < delta - 1e-6) stops.push({ rel: rel, t: ((tc % 1) + 1) % 1 });
+      }
     }
-    for (const fl of visual.slotFlyers) {
-      if (fl.batchId != null && slotByBatch.has(fl.batchId)) fl.slotIndex = slotByBatch.get(fl.batchId);
+    stops.sort((a, b) => a.rel - b.rel);
+    stops.push({ rel: delta, t: t1 });
+    const pts = [];
+    for (let i = 1; i < stops.length; i++) {
+      const a = stops[i - 1];
+      const b = stops[i];
+      const segLen = (b.rel - a.rel) * P;
+      const steps = Math.max(1, Math.ceil(segLen / Math.max(1, v.cell * 0.6)));
+      for (let k = 1; k <= steps; k++) {
+        const rel = a.rel + (b.rel - a.rel) * (k / steps);
+        const t = ((t0 + dir * rel) % 1 + 1) % 1;
+        pts.push(perimeterPoint(t, roadOffset()));
+      }
     }
+    return pts;
+  }
+
+  function makeLine(points) {
+    const cum = [0];
+    let len = 0;
+    for (let i = 1; i < points.length; i++) {
+      len += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+      cum.push(len);
+    }
+    return { points: points, cum: cum, length: len };
+  }
+
+  function lineAt(line, dist) {
+    const pts = line.points;
+    if (!pts.length) return { x: 0, y: 0, angle: 0 };
+    if (pts.length === 1) return { x: pts[0].x, y: pts[0].y, angle: 0 };
+    const d = clamp(dist, 0, line.length);
+    let i = 1;
+    while (i < line.cum.length - 1 && line.cum[i] < d) i++;
+    const a = pts[i - 1];
+    const b = pts[i];
+    const seg = line.cum[i] - line.cum[i - 1];
+    const f = seg > 0 ? (d - line.cum[i - 1]) / seg : 0;
+    return {
+      x: a.x + (b.x - a.x) * f,
+      y: a.y + (b.y - a.y) * f,
+      angle: Math.atan2(b.y - a.y, b.x - a.x),
+    };
+  }
+
+  // Slot circle -> ant road -> border cell the ant enters the board through.
+  function approachLine(ant, anchor) {
+    let from;
+    if (anchor) from = viewToCanvas(anchor.x, anchor.y);
+    else {
+      const c0 = cellCenter(ant.path[0]);
+      from = { x: c0[0], y: c0[1] };
+    }
+    const entry = ant.path[0];
+    const slotT = perimeterTFor(from.x, from.y);
+    const entryT = cellEdgeT(entry, slotT);
+    const points = [from].concat(roadArc(slotT, entryT));
+    const center = cellCenter(entry);
+    points.push({ x: center[0], y: center[1] });
+    return makeLine(points);
+  }
+
+  // Target cell -> back along the corridor -> ant road -> hole at the top.
+  function returnLine(cells) {
+    const points = [];
+    for (const cell of cells) {
+      const c = cellCenter(cell);
+      points.push({ x: c[0], y: c[1] });
+    }
+    if (!points.length) return makeLine(points);
+    const holeT = perimeterTFor(view.holeCx, view.holeCy);
+    const entryT = cellEdgeT(cells[cells.length - 1], holeT);
+    points.push.apply(points, roadArc(entryT, holeT));
+    points.push({ x: view.holeCx, y: view.holeCy + view.holeRy * 0.1 });
+    return makeLine(points);
   }
 
   function updateAnimations(dtMs) {
@@ -683,70 +830,52 @@
       p.vy += gravity * dtAnim;
       p.rot += p.vr * dtAnim;
     }
-    // Returning (visual-only) ants carrying crumbs, then a flight back to their slot circle
-    const returnAdvance = (18 * speed * dtMs) / 1000;
-    for (let i = visual.returnAnts.length - 1; i >= 0; i--) {
-      const ra = visual.returnAnts[i];
-      ra.progress += returnAdvance;
-      if (ra.progress >= ra.path.length - 1) {
-        visual.returnAnts.splice(i, 1);
-        const end = cellCenter(ra.path[ra.path.length - 1]);
-        launchSlotFlyer(canvasToViewport(end[0], end[1]), ra.slotIndex, ra.color, ra.batchId);
+    // Ants carrying their pixel off the board and into the hole at the top.
+    if (view) {
+      const returnAdvance = (RETURN_SPEED_CELLS * view.cell * speed * dtMs) / 1000;
+      for (let i = visual.returnAnts.length - 1; i >= 0; i--) {
+        const ra = visual.returnAnts[i];
+        ra.line = returnLine(ra.cells);
+        ra.progress += returnAdvance;
+        if (ra.progress >= ra.line.length) {
+          visual.returnAnts.splice(i, 1);
+          spawnHolePuff(ra.color);
+        }
       }
     }
-    // Ants emerging from their slot circle toward their position on the board
-    if (visual.emerging.size) {
-      const byId = new Map();
-      if (state) for (const a of state.ants) byId.set(a.id, a);
-      for (const antId of Array.from(visual.emerging.keys())) {
-        const fl = visual.emerging.get(antId);
-        const ant = byId.get(antId);
-        if (!ant) {
-          removeFlyerEl(fl.el);
-          visual.emerging.delete(antId);
-          continue;
-        }
-        if (fl.t >= SPAWN_FLIGHT_MS) {
-          // Hand off to the canvas-drawn ant at exactly the same position.
-          removeFlyerEl(fl.el);
-          visual.emerging.delete(antId);
-          continue;
-        }
-        if (!fl.el) {
-          const col = Core.COLORS[ant.color];
-          fl.el = createFlyerEl(antTint(ant.color), col ? col.hex : null);
-        }
-        fl.t += dtAnim;
-        const anchor = slotAnchor(fl.slotIndex) || fl.lastAnchor;
-        if (anchor) fl.lastAnchor = anchor;
-        const pt = pathPoint(ant.path, ant.progress);
-        const target = canvasToViewport(pt.x, pt.y);
-        const f = clamp(fl.t / SPAWN_FLIGHT_MS, 0, 1);
-        const ease = 1 - Math.pow(1 - f, 3);
-        const from = fl.lastAnchor;
-        const x = from.x + (target.x - from.x) * ease;
-        const y = from.y + (target.y - from.y) * ease;
-        let ang = Math.atan2(target.y - from.y, target.x - from.x);
-        if (!Number.isFinite(ang) || f > 0.95) ang = pt.angle;
-        placeFlyer(fl.el, x, y, ang);
+    // Ants walking from their slot circle over the ant road onto the board.
+    // Core keeps them "outside" for `leadIn` cells; once that is up the
+    // canvas-drawn ant takes over at exactly the border cell they entered.
+    if (state && view && visual.approach) {
+      const active = new Map();
+      for (const ant of state.ants) {
+        const lead = ant.leadIn || 0;
+        if (lead > 0 && ant.progress < lead) active.set(ant.id, ant);
       }
-    }
-    // Crumb flights returning to their slot circle
-    for (let i = visual.slotFlyers.length - 1; i >= 0; i--) {
-      const fl = visual.slotFlyers[i];
-      fl.t += dtAnim;
-      const anchor = slotAnchor(fl.slotIndex) || fl.lastAnchor;
-      if (anchor) fl.lastAnchor = anchor;
-      const target = fl.lastAnchor;
-      const f = clamp(fl.t / SPAWN_FLIGHT_MS, 0, 1);
-      const ease = f * f * (3 - 2 * f);
-      const x = fl.from.x + (target.x - fl.from.x) * ease;
-      const y = fl.from.y + (target.y - fl.from.y) * ease;
-      const ang = Math.atan2(target.y - fl.from.y, target.x - fl.from.x);
-      placeFlyer(fl.el, x, y, Number.isFinite(ang) ? ang : 0);
-      if (f >= 1) {
-        removeFlyerEl(fl.el);
-        visual.slotFlyers.splice(i, 1);
+      for (const antId of Array.from(visual.approach.keys())) {
+        if (active.has(antId) && !reducedMotion) continue;
+        removeFlyerEl(visual.approach.get(antId).el);
+        visual.approach.delete(antId);
+      }
+      if (!reducedMotion && active.size) {
+        const anchors = new Map();
+        for (const ant of active.values()) {
+          let anchor = anchors.get(ant.slotIndex);
+          if (anchor === undefined) {
+            anchor = slotAnchor(ant.slotIndex);
+            anchors.set(ant.slotIndex, anchor);
+          }
+          const line = approachLine(ant, anchor);
+          let fl = visual.approach.get(ant.id);
+          if (!fl) {
+            fl = { el: createFlyerEl(antTint(ant.color), null) };
+            visual.approach.set(ant.id, fl);
+          }
+          const lead = ant.leadIn || 1;
+          const pt = lineAt(line, clamp(ant.progress / lead, 0, 1) * line.length);
+          const vp = canvasToViewport(pt.x, pt.y);
+          placeFlyer(fl.el, vp.x, vp.y, pt.angle);
+        }
       }
     }
   }
@@ -970,18 +1099,27 @@
     // Ambient ants (pure black, slow)
     drawAmbientAnts(ctx, timeSec);
 
-    // Working ants (from core simulation) — emerging ones are drawn as DOM flyers
+    // Working ants (from core simulation). Ants still walking in over the ant
+    // road are drawn as DOM flyers until they step onto the board.
     const s = antSize();
     for (const ant of state.ants) {
-      if (visual.emerging.has(ant.id)) continue;
-      const pt = pathPoint(ant.path, ant.progress);
+      const lead = ant.leadIn || 0;
+      if (lead > 0 && ant.progress < lead) {
+        if (reducedMotion) {
+          const entry = pathPoint(ant.path, 0);
+          drawAnt(ctx, entry.x, entry.y, entry.angle, s, antTint(ant.color), timeSec, { phase: ant.id });
+        }
+        continue;
+      }
+      const pt = pathPoint(ant.path, ant.progress - lead);
       const wiggle = Math.sin(timeSec * 26 + ant.id) * 0.08;
       drawAnt(ctx, pt.x, pt.y, pt.angle + wiggle, s, antTint(ant.color), timeSec, { phase: ant.id });
     }
 
-    // Returning ants (visual-only, carrying crumbs)
+    // Ants carrying their pixel off the board and into the hole at the top.
     for (const ra of visual.returnAnts) {
-      const pt = pathPoint(ra.path, ra.progress);
+      if (!ra.line) continue;
+      const pt = lineAt(ra.line, ra.progress);
       const wiggle = Math.sin(timeSec * 28 + ra.phase) * 0.08;
       drawAnt(ctx, pt.x, pt.y, pt.angle + wiggle, s, antTint(ra.color), timeSec, {
         phase: ra.phase,
@@ -1748,7 +1886,6 @@
       clearHighlight();
       return;
     }
-    syncSlotVisualIndices();
     void preRodPts;
     void fadeRodsWithPoints;
     const targets = res.loaded.map(function (l) {
@@ -1873,14 +2010,6 @@
         }
         slotsMaybeChanged = true;
       } else if (ev.type === 'spawn') {
-        if (visual && !reducedMotion) {
-          visual.emerging.set(ev.antId, {
-            slotIndex: ev.slotIndex,
-            t: 0,
-            el: null,
-            lastAnchor: slotAnchor(ev.slotIndex),
-          });
-        }
         slotsMaybeChanged = true;
       } else if (ev.type === 'stall' || ev.type === 'slot-freed' || ev.type === 'slot-decrement') {
         slotsMaybeChanged = true;
