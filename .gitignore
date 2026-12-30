@@ -3,3 +3,6 @@ package.json
 package-lock.json
 .DS_Store
 *.log
+.pi/
+PROMPT.md
+tools/
