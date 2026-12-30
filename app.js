@@ -475,7 +475,6 @@
     if (by === 'blast') count = reducedMotion ? 3 : 10;
     else if (by === 'quick') count = reducedMotion ? 2 : 5;
     else if (by === 'bonus') count = reducedMotion ? 3 : 8;
-    else if (by === 'ant') count = reducedMotion ? 2 : 6;
     const radius = Math.max(1.2, view.cell * 0.2);
     for (let i = 0; i < count; i++) {
       let p = null;
@@ -2119,8 +2118,11 @@
     for (const ev of events) {
       if (ev.type === 'remove') {
         clearBlockCell(ev.cell);
-        addPop(ev.cell, ev.color);
-        spawnCrumbs(ev.cell, ev.color, ev.by);
+        // Ants simply pick the pixel up and carry it off; no pop/crumb burst.
+        if (ev.by !== 'ant') {
+          addPop(ev.cell, ev.color);
+          spawnCrumbs(ev.cell, ev.color, ev.by);
+        }
         stateDirty = true;
         slotsMaybeChanged = true;
       } else if (ev.type === 'arrive') {
