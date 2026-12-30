@@ -27,7 +27,8 @@
   const BONUS_REMOVE = 12;
   const BLAST_REMOVE = 25;
   const ANT_SPEED_CELLS = 6; // grid cells per second at 1x (cozy base pace)
-  const ANT_APPROACH_CELLS = 6; // outside-board walk from the slot circle to the mat border
+  const ANT_APPROACH_SLOT_CELLS = 5.5; // slot circle across the tray to the ant road
+  const ANT_APPROACH_PACE = 0.85; // outside walks take ~15% less time than the same distance on the board
   const SPAWN_BASE_MS = 180;
   const SPAWN_MIN_MS = 80;
 
@@ -1086,6 +1087,35 @@
     }
   }
 
+  // Position of a border-ring cell along the ring (clockwise from the top-left
+  // corner), or -1 for cells that are not on the outer ring.
+  function borderRingPos(w, h, cell) {
+    const x = cell % w;
+    const y = (cell / w) | 0;
+    if (x !== 0 && y !== 0 && x !== w - 1 && y !== h - 1) return -1;
+    if (y === 0) return x;
+    if (x === w - 1) return w - 1 + y;
+    if (y === h - 1) return w - 1 + (h - 1) + (w - 1 - x);
+    return (w - 1) * 2 + (h - 1) + (h - 1 - y);
+  }
+
+  // Shortest walk around the outer ring between two border cells, in cells.
+  function borderArcCells(w, h, a, b) {
+    const pa = borderRingPos(w, h, a);
+    const pb = borderRingPos(w, h, b);
+    if (pa < 0 || pb < 0) return 0;
+    const perimeter = 2 * (w - 1) + 2 * (h - 1);
+    const d = Math.abs(pa - pb);
+    return Math.min(d, perimeter - d);
+  }
+
+  // How far an ant walks before it touches the board, expressed in board cells
+  // of core progress: slot circle -> ant road -> along the road -> entry cell.
+  function approachCells(w, h, slotEntry, entryCell) {
+    const road = borderArcCells(w, h, slotEntry, entryCell);
+    return (ANT_APPROACH_SLOT_CELLS + road + 1) * ANT_APPROACH_PACE;
+  }
+
   function validTrayColumn(col) {
     return Number.isInteger(col) && col >= 0 && col < TRAY_COLUMNS;
   }
@@ -1219,6 +1249,52 @@
       access: null,
     };
     return copy;
+  }
+
+  // True when at least one accessible block of `color` is still unreserved.
+  function colorHasOpenTarget(state, access, color) {
+    const cells = access.byColor[color] || [];
+    for (let i = 0; i < cells.length; i++) {
+      if (!state.reserved[cells[i]]) return true;
+    }
+    return false;
+  }
+
+  // Player-legal forward moves only: loaded circles that can still send an ant
+  // to an accessible block, or a first-row circle / dispatchable linked group
+  // whose colour can reach one. Circles cannot be taken back off the board.
+  function hasProgressMove(state) {
+    if (state.complete) return false;
+    if (state.ants.length > 0) return true; // walking ants will clear their targets
+    const access = getAccess(state);
+    for (let i = 0; i < state.slotCount; i++) {
+      const slot = state.slots[i];
+      if (slot && colorHasOpenTarget(state, access, slot.color)) return true;
+    }
+    let free = 0;
+    for (let i = 0; i < state.slotCount; i++) if (!state.slots[i]) free++;
+    if (free <= 0) return false;
+    for (const p of state.tray) {
+      if (p.groupId != null) continue;
+      if (!isFirstRowPuck(state, p)) continue;
+      if (colorHasOpenTarget(state, access, p.color)) return true;
+    }
+    const groups = getGroups(state);
+    for (const g of groups) {
+      if (!g.playable) continue;
+      if (free < g.pucks.length) continue;
+      for (const p of g.pucks) {
+        if (colorHasOpenTarget(state, access, p.color)) return true;
+      }
+    }
+    return false;
+  }
+
+  // Dead end: the board still has blocks but no player move can clear another
+  // pixel. The run is lost unless a booster breaks the deadlock.
+  function isStuck(state) {
+    if (state.complete) return false;
+    return !hasProgressMove(state);
   }
 
   function getAccess(state) {
@@ -1586,6 +1662,8 @@
     return puck;
   }
 
+  // Not a player move: loaded circles stay on the board. Kept for tooling and
+  // tests that inspect the accounting invariants.
   function cancelSlot(state, slotIndex) {
     if (state.complete) return { ok: false, reason: 'complete' };
     if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex >= state.slotCount) {
@@ -2139,7 +2217,7 @@
       color,
       target: bestCell,
       path,
-      leadIn: ANT_APPROACH_CELLS,
+      leadIn: approachCells(w, h, slot.entry, path[0]),
       progress: 0,
     };
     state.ants.push(ant);
@@ -2617,6 +2695,8 @@
     getSlotGroups,
     loadPuck,
     cancelSlot,
+    hasProgressMove,
+    isStuck,
     useBooster,
     stepSim,
     computeInvariant,

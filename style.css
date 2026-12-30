@@ -1412,3 +1412,23 @@ canvas#board {
     transition: opacity 80ms linear;
   }
 }
+
+/* ---------------------------------------------------------------------------
+ * No-moves-left prompt and loss overlay
+ * ------------------------------------------------------------------------- */
+
+.btn-charge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.14);
+  font-size: 0.85em;
+  font-weight: 800;
+}
+
+.lost-badge {
+  background: linear-gradient(180deg, #e88a7a, #b0453a);
+  box-shadow: 0 2px 0 #8d342b, inset 0 1px 0 rgba(255, 255, 255, 0.4);
+  text-shadow: 0 1px 0 rgba(80, 20, 14, 0.55);
+}

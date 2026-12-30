@@ -11,7 +11,8 @@
 
   const STORAGE_KEY = 'pixel-ants-state-v1';
   const BOOSTER_LABELS = { bonus: 'Bonus Ants', autoload: 'Auto-Load', quick: 'Quick Finish', blast: 'Ant Blast', slot: 'Extra Slot' };
-  const RETURN_SPEED_CELLS = 14; // carrying ants walk back to the hole at this pace (cells/s at 1x)
+  const RETURN_SPEED_CELLS = 7.5; // carrying ants walk to the hole ~25% quicker than the board pace
+  const APPROACH_PACE = 1.18; // ants on the ant road walk ~18% quicker than on the board
 
   // ---------------------------------------------------------------------------
   // Small helpers
@@ -99,7 +100,7 @@
 
   function persist() {
     try {
-      if (state && !state.complete) {
+      if (state && !state.complete && !lostShown) {
         save.snapshot = Core.encodeSnapshot(state);
       }
       localStorage.setItem(STORAGE_KEY, JSON.stringify(save));
@@ -162,6 +163,7 @@
   let modalOpts = null;
   let lastFocusBeforeModal = null;
   let winShown = false;
+  let lostShown = false;
   let completeAt = 0;
   let lastFrameTs = 0;
   let autoSaveTimer = 0;
@@ -1245,7 +1247,7 @@
         'Slot ' + (i + 1) + ', ' + col.name + ' puck with ' + s.count + (s.count === 1 ? ' ant' : ' ants') +
           (s.stalled ? ', stalled' : '') +
           (linked ? ', linked group circle' : '') +
-          '. Tap to cancel' + (linked ? ' the whole linked group' : '')
+          '. Circles stay on the board'
       );
     }
   }
@@ -1853,7 +1855,7 @@
   // ---------------------------------------------------------------------------
 
   function inputLocked() {
-    return !state || state.complete || modalOpen;
+    return !state || state.complete || modalOpen || lostShown;
   }
 
   function attemptLoad(puckId, targetSlot) {
@@ -1868,7 +1870,7 @@
     if (!res.ok) {
       if (res.reason === 'full') {
         shake($slotRow);
-        showToast('Slots full — cancel a slot first');
+        showToast('Slots are full — wait for one to empty');
       } else if (res.reason === 'slots') {
         shake($slotRow);
         shakeGroupPucks(res.groupId);
@@ -1916,24 +1918,15 @@
     }
   }
 
+  // Loaded circles stay on the board: there are no take-backs. Tapping a
+  // loaded slot just reminds the player (and nudges the pocket).
   function onSlotClick(slotIndex) {
     if (inputLocked()) return;
     const slot = state.slots[slotIndex];
     if (!slot) return;
-    const slotBox = slotRect(slotIndex);
-    const res = Core.cancelSlot(state, slotIndex);
-    if (!res.ok) return;
-    refreshAllDom();
-    const returned = res.returnedAll || (res.returned ? [res.returned] : []);
-    for (const ret of returned) {
-      const el = $trayGrid.querySelector('[data-puck-id="' + ret.id + '"]');
-      if (el) {
-        const fromBox = slotRect(slotIndex) || slotBox;
-        flyClone(fromBox, el.getBoundingClientRect(), ret.color, ret.count, 0);
-      }
-    }
-    stateDirty = true;
-    scheduleSave();
+    const el = $slotRow.querySelector('.slot[data-slot="' + slotIndex + '"]');
+    nudge(el);
+    showToast('No take-backs — circles stay on the board', 900);
   }
 
   function onBoosterClick(kind) {
@@ -2010,6 +2003,14 @@
         }
         slotsMaybeChanged = true;
       } else if (ev.type === 'spawn') {
+        // Pace the outside walk by its real length so ants on the ant road stay
+        // close to the board pace instead of sprinting across long routes.
+        const ant = state.ants.find(function (a) { return a.id === ev.antId; });
+        if (ant && view && view.cell > 0) {
+          const line = approachLine(ant, slotAnchor(ant.slotIndex));
+          const jitter = 1 + ((((ant.id * 37) % 11) - 5) * 0.012);
+          if (line.length > 0) ant.leadIn = line.length / view.cell / (APPROACH_PACE * jitter);
+        }
         slotsMaybeChanged = true;
       } else if (ev.type === 'stall' || ev.type === 'slot-freed' || ev.type === 'slot-decrement') {
         slotsMaybeChanged = true;
@@ -2053,6 +2054,21 @@
       /* ignore */
     }
     stateDirty = false;
+  }
+
+  // Dead end accepted: freeze the level, drop the resume snapshot and show the
+  // loss overlay. Progress (unlocked levels) is untouched.
+  function onLevelLost() {
+    if (!state || state.complete || lostShown) return;
+    lostShown = true;
+    save.snapshot = null;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(save));
+    } catch (err) {
+      /* ignore */
+    }
+    stateDirty = false;
+    openModal('lost');
   }
 
   function showWinModal() {
@@ -2137,9 +2153,9 @@
         '<div class="howto-list">' +
           '<div class="howto-item"><span class="howto-ico block-ico" aria-hidden="true"></span><div><b>Ants remove blocks.</b> Each ant carries away one block of its own color.</div></div>' +
           '<div class="howto-item"><span class="howto-ico edge-ico" aria-hidden="true"></span><div><b>Only from the outside.</b> Blocks touching an open path to the mat edge are reachable. Inner colors are sealed until you open a corridor — that\'s a <b>breakthrough</b>.</div></div>' +
-          '<div class="howto-item"><span class="howto-ico slot-ico" aria-hidden="true"></span><div><b>First row only.</b> The tray has four columns. Only the top circle of each column can be played; lower rows are for planning. Cancelling a stalled circle sends it to the bottom of its column so the column can move up.</div></div>' +
-          '<div class="howto-item"><span class="howto-ico link-ico" aria-hidden="true"></span><div><b>Linked circles.</b> Rods connect 2–3 circles across columns. They can only be released together when every member is in the first row, and the connection stays until all of them are empty. Tap any loaded member to cancel the whole group.</div></div>' +
-          '<div class="howto-item"><span class="howto-ico boost-ico" aria-hidden="true"></span><div><b>Boosters</b> have 2 charges per level. Use <b>x1 »</b> to speed things up. There is no timer and no scoring — a level is simply solved or not.</div></div>' +
+          '<div class="howto-item"><span class="howto-ico slot-ico" aria-hidden="true"></span><div><b>First row only.</b> The tray has four columns. Only the top circle of each column can be played; lower rows are for planning. Loaded circles <b>stay on the board</b> — there are no take-backs.</div></div>' +
+          '<div class="howto-item"><span class="howto-ico link-ico" aria-hidden="true"></span><div><b>Linked circles.</b> Rods connect 2–3 circles across columns. They can only be released together when every member is in the first row, and the connection stays until all of them are empty.</div></div>' +
+          '<div class="howto-item"><span class="howto-ico boost-ico" aria-hidden="true"></span><div><b>Stuck?</b> If no active circle can reach another block, the level is lost — unless you break through with a booster. <b>Boosters</b> have 2 charges per level. Use <b>x1 »</b> to speed things up.</div></div>' +
         '</div>' +
         '<div class="modal-actions"><button type="button" class="btn primary" data-action="close" data-autofocus>Got it</button></div>',
         { className: 'howto-card' }
@@ -2170,6 +2186,37 @@
           '<div class="modal-actions row"><button type="button" class="btn" data-action="replay">Replay</button><button type="button" class="btn" data-action="levels">Levels</button></div>' +
           '</div>',
         { className: 'win-card', ariaLabel: 'Level Solved' }
+      );
+    } else if (modalName === 'stuck') {
+      let options = '';
+      for (const kind of Core.BOOSTER_KINDS) {
+        const n = state && state.charges ? state.charges[kind] || 0 : 0;
+        if (n <= 0) continue;
+        options +=
+          '<button type="button" class="btn" data-action="stuck-booster" data-kind="' + kind + '"' +
+          (options ? '' : ' data-autofocus') + '>' +
+          BOOSTER_LABELS[kind] + ' <span class="btn-charge">x' + n + '</span></button>';
+      }
+      html = modalShell(
+        'No moves left',
+        '<div class="modal-sub">Every active circle is stuck: none of them can reach another block. Use a booster to break through, or accept the loss.</div>' +
+          '<div class="modal-actions col">' +
+          (options || '<div class="modal-sub">No booster charges left.</div>') +
+          '<button type="button" class="btn subtle-danger" data-action="accept-loss"' + (options ? '' : ' data-autofocus') + '>Accept loss</button>' +
+          '</div>',
+        { className: 'stuck-card', ariaLabel: 'No moves left' }
+      );
+    } else if (modalName === 'lost') {
+      html = modalShell(
+        '',
+        '<div class="win-badge lost-badge">Level Lost</div>' +
+          '<div class="win-level">Level ' + (state ? state.levelNumber : '') + (state && state.level ? ' · ' + escapeHtml(state.level.name) : '') + '</div>' +
+          '<div class="win-sub">The ants are stuck — no active circle can reach another block. Try again or jump to another level.</div>' +
+          '<div class="modal-actions col">' +
+          '<button type="button" class="btn primary" data-action="restart" data-autofocus>Retry Level</button>' +
+          '<button type="button" class="btn" data-action="levels">Levels</button>' +
+          '</div>',
+        { className: 'win-card lost-card', ariaLabel: 'Level Lost' }
       );
     } else if (modalName === 'levels') {
       const highest = save.highestUnlocked;
@@ -2249,6 +2296,17 @@
       openModal('howto');
       return;
     }
+    if (action === 'stuck-booster') {
+      const kind = target && target.dataset ? target.dataset.kind : null;
+      closeModal({ skipReturn: true });
+      if (kind) onBoosterClick(kind);
+      return;
+    }
+    if (action === 'accept-loss') {
+      closeModal({ skipReturn: true });
+      onLevelLost();
+      return;
+    }
     if (action === 'reset-ask') {
       openModal('confirm-reset');
       return;
@@ -2299,6 +2357,7 @@
     state = st;
     save.speed = state.speed;
     winShown = false;
+    lostShown = false;
     completeAt = 0;
     lastResult = null;
     autoSaveTimer = 0;
@@ -2347,7 +2406,10 @@
 
     if (document.hidden) return;
 
-    const running = !modalOpen && !state.complete && !winShown;
+    if (!modalOpen && !state.complete && !winShown && !lostShown && Core.isStuck(state)) {
+      openModal('stuck');
+    }
+    const running = !modalOpen && !state.complete && !winShown && !lostShown;
     if (running) {
       const events = Core.stepSim(state, dt);
       if (events.length) handleEvents(events, dt, { fromStep: true });
@@ -2361,7 +2423,7 @@
     }
     // Keep finishing effects (pops, crumbs, returning ants) animating after the
     // last block is removed, up until the win overlay opens.
-    const animating = !modalOpen && !winShown;
+    const animating = !modalOpen && !winShown && !lostShown;
     updateAnimations(animating ? dt : 0);
     renderFrame(ts);
     if (trayRodsFollowUntil) {
