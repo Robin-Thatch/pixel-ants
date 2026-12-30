@@ -1,0 +1,25 @@
+{
+  "name": "Pixel Ants",
+  "short_name": "Pixel Ants",
+  "description": "A cozy procedural pixel-mandala ant-removal puzzle — dismantle colorful mandalas one ant at a time.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#a9662f",
+  "theme_color": "#a9662f",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

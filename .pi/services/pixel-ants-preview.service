@@ -1,0 +1,17 @@
+# Static file server for the Pixel Ants PWA (tailnet only, mobile play testing).
+# The paths and the bind address are machine-specific. Change them per host.
+# Bind to the Tailscale address, never 0.0.0.0, so the public interface stays closed.
+# A user unit cannot order itself after the system unit tailscaled.service: the user
+# manager reports that unit as not-found. Restart=always is what covers the boot
+# race, because python exits while the Tailscale address does not exist yet.
+[Unit]
+Description=Pixel Ants PWA static file server (tailnet only)
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -m http.server 8511 --bind 100.114.246.110 --directory /Projects/pixel-ants
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
