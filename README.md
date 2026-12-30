@@ -46,6 +46,8 @@ Each level starts with **2 charges of each booster** (no purchases, no currency)
 | **Ant Blast** | cannon | Removes up to 25 accessible blocks, biased toward the colors with the most accessible blocks. |
 | **Extra Slot** | pocket with plus | Adds one extra active slot pocket for the current level (up to 6 total). |
 
+Holding any booster button for a moment (touch or mouse) shows a small popover with that booster's description; on keyboard focus the same info appears. The same descriptions are listed inline in the **No moves left** prompt.
+
 Removal boosters only ever remove currently accessible blocks, and all boosters preserve the ant-accounting invariant: for every color, `remaining blocks = tray puck ants + slot puck ants + walking ants`.
 
 ### Slots
@@ -69,6 +71,7 @@ Every level starts with **3 active slots** — there are no level-based slot unl
 | Tap / click a loaded slot | Reminder only — loaded circles stay on the board (no take-backs) |
 | Tap speed pill | Cycle 1× / 2× / 3× |
 | Tap booster buttons | Use a booster (shakes when out of charges or with nothing to do) |
+| Hold a booster button (touch or mouse) | Show a short info popover describing what that booster does (keyboard focus shows it too; holding never uses a charge) |
 | Tap pause button | Open the pause menu |
 | `Esc` | Close a dismissible modal |
 | `Tab` / `Shift+Tab` | Move focus inside a modal (visible focus ring) |

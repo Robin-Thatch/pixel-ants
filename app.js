@@ -11,6 +11,14 @@
 
   const STORAGE_KEY = 'pixel-ants-state-v1';
   const BOOSTER_LABELS = { bonus: 'Bonus Ants', autoload: 'Auto-Load', quick: 'Quick Finish', blast: 'Ant Blast', slot: 'Extra Slot' };
+  const BOOSTER_INFO = {
+    bonus: 'Removes up to 12 random accessible blocks in a quick swarm.',
+    autoload: 'Fills empty slots with first-row circles whose colours can still reach a block.',
+    quick: "Clears loaded slots: removes up to their outstanding ants' worth of accessible blocks.",
+    blast: 'Removes up to 25 accessible blocks, biased to the colours with the most outside.',
+    slot: 'Adds one extra active slot pocket for this level (up to 6 slots).',
+  };
+  const BOOSTER_HOLD_MS = 380; // hold a booster button this long to see what it does
   const RETURN_SPEED_CELLS = 7.5; // carrying ants walk to the hole ~25% quicker than the board pace
   const APPROACH_PACE = 1.18; // ants on the ant road walk ~18% quicker than on the board
 
@@ -1152,6 +1160,122 @@
     $speedBtn.setAttribute('aria-label', 'Game speed ' + state.speed + 'x. Tap to change');
   }
 
+  // ---------------------------------------------------------------------------
+  // Booster info: hold (touch or mouse) a booster button to see what it does
+  // ---------------------------------------------------------------------------
+
+  let boosterTipEl = null;
+  let boosterTipHideTimer = 0;
+  let boosterHold = null;
+  let boosterTipSuppressUntil = 0;
+  let boosterPointerAt = 0;
+
+  function ensureBoosterTip() {
+    if (boosterTipEl) return boosterTipEl;
+    const el = document.createElement('div');
+    el.id = 'booster-tip';
+    el.className = 'booster-tip';
+    el.setAttribute('role', 'tooltip');
+    el.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(el);
+    boosterTipEl = el;
+    return el;
+  }
+
+  function showBoosterTip(kind, btn) {
+    if (!BOOSTER_INFO[kind] || !btn) return;
+    const el = ensureBoosterTip();
+    if (boosterTipHideTimer) {
+      window.clearTimeout(boosterTipHideTimer);
+      boosterTipHideTimer = 0;
+    }
+    el.innerHTML = '<b>' + escapeHtml(BOOSTER_LABELS[kind]) + '</b>' + escapeHtml(BOOSTER_INFO[kind]);
+    const r = btn.getBoundingClientRect();
+    const tw = el.offsetWidth;
+    const th = el.offsetHeight;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const left = clamp(r.left + r.width / 2 - tw / 2, 8, Math.max(8, vw - tw - 8));
+    let top = r.top - th - 10;
+    if (top < 8) top = Math.min(vh - th - 8, r.bottom + 10);
+    el.style.left = Math.round(left) + 'px';
+    el.style.top = Math.round(top) + 'px';
+    el.classList.add('show');
+    el.setAttribute('aria-hidden', 'false');
+    btn.classList.add('holding');
+  }
+
+  function hideBoosterTip(delayMs) {
+    if (!boosterTipEl) return;
+    const el = boosterTipEl;
+    const doHide = function () {
+      if (!el) return;
+      el.classList.remove('show');
+      el.setAttribute('aria-hidden', 'true');
+      for (const b of document.querySelectorAll('.tool-btn.holding')) b.classList.remove('holding');
+    };
+    if (boosterTipHideTimer) {
+      window.clearTimeout(boosterTipHideTimer);
+      boosterTipHideTimer = 0;
+    }
+    if (delayMs > 0) boosterTipHideTimer = window.setTimeout(doHide, delayMs);
+    else doHide();
+  }
+
+  function endBoosterHold(hideDelay) {
+    if (!boosterHold) {
+      if (hideDelay != null) hideBoosterTip(hideDelay);
+      return;
+    }
+    const hold = boosterHold;
+    boosterHold = null;
+    if (hold.timer) window.clearTimeout(hold.timer);
+    if (hold.shown) hideBoosterTip(hideDelay == null ? 900 : hideDelay);
+  }
+
+  function attachBoosterInfo(btn, kind) {
+    btn.addEventListener('pointerdown', function (e) {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      boosterPointerAt = performance.now();
+      endBoosterHold(0);
+      const hold = { shown: false, timer: 0, startX: e.clientX, startY: e.clientY, btn: btn };
+      hold.timer = window.setTimeout(function () {
+        hold.timer = 0;
+        if (boosterHold !== hold) return;
+        hold.shown = true;
+        boosterTipSuppressUntil = performance.now() + 1200;
+        showBoosterTip(kind, btn);
+      }, BOOSTER_HOLD_MS);
+      boosterHold = hold;
+    });
+    btn.addEventListener('pointermove', function (e) {
+      if (!boosterHold || !boosterHold.btn || boosterHold.btn !== btn) return;
+      if (Math.hypot(e.clientX - boosterHold.startX, e.clientY - boosterHold.startY) > 12) endBoosterHold(0);
+    });
+    btn.addEventListener('pointerup', function () {
+      const shown = !!(boosterHold && boosterHold.shown);
+      if (shown) boosterTipSuppressUntil = Math.max(boosterTipSuppressUntil, performance.now() + 400);
+      endBoosterHold(shown ? 1100 : 0);
+    });
+    btn.addEventListener('pointercancel', function () {
+      endBoosterHold(0);
+    });
+    btn.addEventListener('pointerleave', function () {
+      if (boosterHold && boosterHold.btn === btn) endBoosterHold(0);
+    });
+    btn.addEventListener('contextmenu', function (e) {
+      e.preventDefault();
+    });
+    btn.addEventListener('focus', function () {
+      // Keyboard focus shows the info too; touch/click focus does not.
+      if (performance.now() - boosterPointerAt < 700) return;
+      showBoosterTip(kind, btn);
+    });
+    btn.addEventListener('blur', function () {
+      hideBoosterTip(0);
+    });
+  }
+
   function updateChargesDom() {
     if (!state) return;
     for (const kind of Core.BOOSTER_KINDS) {
@@ -1162,7 +1286,10 @@
       badge.textContent = String(n);
       badge.classList.toggle('zero', n <= 0);
       btn.classList.toggle('depleted', n <= 0);
-      btn.setAttribute('aria-label', BOOSTER_LABELS[kind] + ' booster, ' + n + (n === 1 ? ' charge left' : ' charges left'));
+      btn.setAttribute(
+        'aria-label',
+        BOOSTER_LABELS[kind] + ' booster, ' + n + (n === 1 ? ' charge left' : ' charges left') + '. ' + BOOSTER_INFO[kind]
+      );
     }
   }
 
@@ -1931,6 +2058,7 @@
 
   function onBoosterClick(kind) {
     if (inputLocked()) return;
+    endBoosterHold(0);
     const btn = document.getElementById('booster-' + kind);
     const res = Core.useBooster(state, kind);
     if (!res.ok) {
@@ -2087,6 +2215,7 @@
   }
 
   function openModal(name, opts) {
+    endBoosterHold(0);
     modalName = name;
     modalOpts = opts || {};
     modalOpen = true;
@@ -2155,7 +2284,7 @@
           '<div class="howto-item"><span class="howto-ico edge-ico" aria-hidden="true"></span><div><b>Only from the outside.</b> Blocks touching an open path to the mat edge are reachable. Inner colors are sealed until you open a corridor — that\'s a <b>breakthrough</b>.</div></div>' +
           '<div class="howto-item"><span class="howto-ico slot-ico" aria-hidden="true"></span><div><b>First row only.</b> The tray has four columns. Only the top circle of each column can be played; lower rows are for planning. Loaded circles <b>stay on the board</b> — there are no take-backs.</div></div>' +
           '<div class="howto-item"><span class="howto-ico link-ico" aria-hidden="true"></span><div><b>Linked circles.</b> Rods connect 2–3 circles across columns. They can only be released together when every member is in the first row, and the connection stays until all of them are empty.</div></div>' +
-          '<div class="howto-item"><span class="howto-ico boost-ico" aria-hidden="true"></span><div><b>Stuck?</b> If no active circle can reach another block, the level is lost — unless you break through with a booster. <b>Boosters</b> have 2 charges per level. Use <b>x1 »</b> to speed things up.</div></div>' +
+          '<div class="howto-item"><span class="howto-ico boost-ico" aria-hidden="true"></span><div><b>Stuck?</b> If no active circle can reach another block, the level is lost — unless you break through with a booster. <b>Boosters</b> have 2 charges per level — hold a booster button to see what it does. Use <b>x1 »</b> to speed things up.</div></div>' +
         '</div>' +
         '<div class="modal-actions"><button type="button" class="btn primary" data-action="close" data-autofocus>Got it</button></div>',
         { className: 'howto-card' }
@@ -2193,9 +2322,10 @@
         const n = state && state.charges ? state.charges[kind] || 0 : 0;
         if (n <= 0) continue;
         options +=
-          '<button type="button" class="btn" data-action="stuck-booster" data-kind="' + kind + '"' +
+          '<button type="button" class="btn stuck-booster" data-action="stuck-booster" data-kind="' + kind + '"' +
           (options ? '' : ' data-autofocus') + '>' +
-          BOOSTER_LABELS[kind] + ' <span class="btn-charge">x' + n + '</span></button>';
+          '<span class="btn-main">' + BOOSTER_LABELS[kind] + ' <span class="btn-charge">x' + n + '</span></span>' +
+          '<span class="btn-sub">' + escapeHtml(BOOSTER_INFO[kind]) + '</span></button>';
       }
       html = modalShell(
         'No moves left',
@@ -2368,6 +2498,7 @@
     lastProgressText = '';
     trayRodsFollowUntil = 0;
     visual = createVisualState();
+    endBoosterHold(0);
     if (drag && drag.ghost && drag.ghost.parentNode) drag.ghost.parentNode.removeChild(drag.ghost);
     drag = null;
     $fxLayer.innerHTML = '';
@@ -2448,11 +2579,12 @@
     });
     for (const kind of Core.BOOSTER_KINDS) {
       const btn = document.getElementById('booster-' + kind);
-      if (btn) {
-        btn.addEventListener('click', function () {
-          onBoosterClick(kind);
-        });
-      }
+      if (!btn) continue;
+      attachBoosterInfo(btn, kind);
+      btn.addEventListener('click', function () {
+        if (performance.now() < boosterTipSuppressUntil) return; // long-press only showed info
+        onBoosterClick(kind);
+      });
     }
     $modalRoot.addEventListener('click', function (e) {
       const target = e.target && e.target.closest ? e.target.closest('[data-action]') : null;
@@ -2461,6 +2593,12 @@
     });
     $trayScroll.addEventListener('scroll', function () {
       redrawRods();
+    }, { passive: true });
+    window.addEventListener('resize', function () {
+      endBoosterHold(0);
+    });
+    window.addEventListener('scroll', function () {
+      endBoosterHold(0);
     }, { passive: true });
     $trayScroll.addEventListener('contextmenu', function (e) {
       e.preventDefault();
