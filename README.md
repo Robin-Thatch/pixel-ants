@@ -135,69 +135,14 @@ No build step required. Upload the files as-is to Netlify, Vercel, Cloudflare Pa
 **Desktop (local HTTP):**
 
 ```bash
-python3 -m http.server 8511 --bind 127.0.0.1 --directory /Projects/pixel-ants
+python3 -m http.server 8511 --bind 127.0.0.1
 # open http://127.0.0.1:8511/
 ```
 
-**Phone on the same Tailscale tailnet (dedicated preview service):** a user systemd
-unit `pixel-ants-preview` runs the server bound to the Tailscale IP only (never
-`0.0.0.0`), with `Restart=always` and `RestartSec=3` (a user unit cannot order
-after the system `tailscaled` unit, so restart covers the boot race). Its
-`ExecStart` is:
-
-```bash
-/usr/bin/python3 -m http.server 8511 --bind 100.114.246.110 --directory /Projects/pixel-ants
-# phone opens http://100.114.246.110:8511/
-```
-
-The unit file lives at `/Projects/pixel-ants/.pi/services/pixel-ants-preview.service`
-(symlinked into `~/.config/systemd/user/`).
-
-| Action | Command |
-| --- | --- |
-| Start | `systemctl --user start pixel-ants-preview` |
-| Stop | `systemctl --user stop pixel-ants-preview` |
-| Restart | `systemctl --user restart pixel-ants-preview` |
-| Status | `systemctl --user status pixel-ants-preview` |
-| Check listener | `ss -ltnp \| grep 8511` (must show `100.114.246.110:8511`, never `0.0.0.0`) |
-| Check HTTP | `curl -sI http://100.114.246.110:8511/` (expect `200` `text/html`) |
-| Disable at boot | `systemctl --user disable --now pixel-ants-preview` |
-
-### Firewall (nftables) for TCP 8511
-
-The nftables input chain has `policy drop`, so TCP **8511** must be allowed on
-`tailscale0` or the phone times out even though the server is listening. Port 8511
-is **not** allowed by default; it must be added explicitly. Persist
-`iifname "tailscale0" tcp dport 8511 ct state new accept` in `/etc/nftables.conf`
-(and the canonical copy in `/home/dev/nftables.conf.fixed`) and add only that
-single rule live:
-
-```bash
-sudo /usr/sbin/nft add rule inet filter input iifname "tailscale0" tcp dport 8511 ct state new accept
-sudo /usr/sbin/nft list chain inet filter input   # expect dport 22/8504/8080/8511 on tailscale0
-```
-
-Do **not** run `nft -f /etc/nftables.conf` or reload nftables: its `flush ruleset`
-wipes tailscaled's iptables-nft tables and can disrupt pi-web. The wrapper
-`sudo bash /home/dev/fix-pi-web-firewall.sh` installs the persistent file and adds
-any missing live 8504/8080/8511 rules without flushing.
-
-**Quick share through an already-allowed port (no sudo):** if a tailnet-only static
-server is already running on port 8080 (the Backtest Results server serving
-`results/`), symlink this project into its served directory and open it from the phone:
-
-```bash
-ln -sfn /Projects/pixel-ants /Projects/RavenQuantEngine/results/pixel-ants
-# phone opens http://100.114.246.110:8080/pixel-ants/
-```
-
-All asset URLs are relative, so the game works from that sub-path (the service worker
-scope becomes `/pixel-ants/`). Remove the symlink once the dedicated 8511 service is
-reachable from the phone:
-
-```bash
-rm /Projects/RavenQuantEngine/results/pixel-ants
-```
+**Phone / another device:** serve on a port reachable from the device (for example
+over a LAN or private VPN interface) and open `http://<host>:8511/` from the phone.
+All asset URLs are relative, so the game also works when served from a sub-path
+(the service worker scope follows that path).
 
 ## Install as App
 
