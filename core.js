@@ -1269,7 +1269,9 @@
     const access = getAccess(state);
     for (let i = 0; i < state.slotCount; i++) {
       const slot = state.slots[i];
-      if (slot && colorHasOpenTarget(state, access, slot.color)) return true;
+      // Group members stay in their slot at count 0 until the whole group
+      // resolves, so ignore spent slots when checking for legal progress.
+      if (slot && slot.count > 0 && colorHasOpenTarget(state, access, slot.color)) return true;
     }
     let free = 0;
     for (let i = 0; i < state.slotCount; i++) if (!state.slots[i]) free++;
