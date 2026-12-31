@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'pixel-ants-v12';
+const CACHE_VERSION = 'pixel-ants-v13';
 const ASSETS = [
   './',
   './index.html',

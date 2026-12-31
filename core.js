@@ -1261,35 +1261,104 @@
   }
 
   // Player-legal forward moves only: loaded circles that can still send an ant
-  // to an accessible block, or a first-row circle / dispatchable linked group
-  // whose colour can reach one. Circles cannot be taken back off the board.
+  // to an accessible block, or a legal sequence of tray loads (first-row
+  // circles / dispatchable linked groups) that eventually loads a colour with
+  // an accessible block. Circles cannot be taken back off the board, so digging
+  // past a first-row blocker permanently consumes one slot; the search is
+  // bounded by the number of free slots (at most MAX_SLOTS).
   function hasProgressMove(state) {
     if (state.complete) return false;
     if (state.ants.length > 0) return true; // walking ants will clear their targets
     const access = getAccess(state);
+    const openByColor = {};
+    for (const key of state.palette) openByColor[key] = colorHasOpenTarget(state, access, key);
+
     for (let i = 0; i < state.slotCount; i++) {
       const slot = state.slots[i];
       // Group members stay in their slot at count 0 until the whole group
       // resolves, so ignore spent slots when checking for legal progress.
-      if (slot && slot.count > 0 && colorHasOpenTarget(state, access, slot.color)) return true;
+      if (slot && slot.count > 0 && openByColor[slot.color]) return true;
     }
     let free = 0;
     for (let i = 0; i < state.slotCount; i++) if (!state.slots[i]) free++;
     if (free <= 0) return false;
-    for (const p of state.tray) {
-      if (p.groupId != null) continue;
-      if (!isFirstRowPuck(state, p)) continue;
-      if (colorHasOpenTarget(state, access, p.color)) return true;
-    }
-    const groups = getGroups(state);
-    for (const g of groups) {
-      if (!g.playable) continue;
-      if (free < g.pucks.length) continue;
-      for (const p of g.pucks) {
-        if (colorHasOpenTarget(state, access, p.color)) return true;
+
+    const columns = getTrayColumns(state);
+    // Locate every linked group inside the tray, preserving member rows so a
+    // group counts as dispatchable only when all members reach the first row.
+    const groupRows = new Map();
+    for (let c = 0; c < columns.length; c++) {
+      const col = columns[c];
+      for (let r = 0; r < col.length; r++) {
+        const p = col[r];
+        if (p.groupId == null) continue;
+        let members = groupRows.get(p.groupId);
+        if (!members) {
+          members = [];
+          groupRows.set(p.groupId, members);
+        }
+        members.push({ column: c, row: r, color: p.color });
       }
     }
-    return false;
+    const groups = [];
+    const groupById = new Map();
+    for (const [id, members] of groupRows) {
+      if (members.length < 2) continue; // dangling single links behave as singles
+      const group = { id, members };
+      groups.push(group);
+      groupById.set(id, group);
+    }
+
+    const consumed = new Array(TRAY_COLUMNS).fill(0);
+    const visited = new Set();
+    const search = (used) => {
+      const key = consumed.join(',');
+      if (visited.has(key)) return false;
+      visited.add(key);
+      const remainingFree = free - used;
+      if (remainingFree <= 0) return false;
+
+      for (let c = 0; c < columns.length; c++) {
+        const col = columns[c];
+        const idx = consumed[c];
+        if (idx >= col.length) continue;
+        const p = col[idx];
+        if (p.groupId != null && groupById.has(p.groupId)) continue; // handled as a group below
+        if (openByColor[p.color]) return true; // load this single: one slot is free
+        if (remainingFree < 1 || idx + 1 >= col.length) continue;
+        consumed[c]++;
+        const ok = search(used + 1);
+        consumed[c]--;
+        if (ok) return true;
+      }
+
+      for (let gi = 0; gi < groups.length; gi++) {
+        const g = groups[gi];
+        const cost = g.members.length;
+        if (remainingFree < cost) continue;
+        let aligned = true;
+        let anyOpen = false;
+        let reveals = false;
+        for (let m = 0; m < g.members.length; m++) {
+          const member = g.members[m];
+          if (consumed[member.column] !== member.row) {
+            aligned = false;
+            break;
+          }
+          if (openByColor[member.color]) anyOpen = true;
+          if (member.row + 1 < columns[member.column].length) reveals = true;
+        }
+        if (!aligned) continue;
+        if (anyOpen) return true; // dispatch this group: all its slots are free
+        if (!reveals) continue;
+        for (let m = 0; m < g.members.length; m++) consumed[g.members[m].column]++;
+        const ok = search(used + cost);
+        for (let m = 0; m < g.members.length; m++) consumed[g.members[m].column]--;
+        if (ok) return true;
+      }
+      return false;
+    };
+    return search(0);
   }
 
   // Dead end: the board still has blocks but no player move can clear another
