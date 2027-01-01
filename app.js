@@ -10,11 +10,9 @@
   if (!Core) throw new Error('PixelAntsCore missing');
 
   const STORAGE_KEY = 'pixel-ants-state-v1';
-  const BOOSTER_LABELS = { bonus: 'Bonus Ants', autoload: 'Auto-Load', quick: 'Quick Finish', blast: 'Ant Blast', slot: 'Extra Slot' };
+  const BOOSTER_LABELS = { bonus: 'Bonus Ants', blast: 'Ant Blast', slot: 'Extra Slot' };
   const BOOSTER_INFO = {
     bonus: 'Removes up to 12 random accessible blocks in a quick swarm.',
-    autoload: 'Fills empty slots with first-row circles whose colours can still reach a block.',
-    quick: "Clears loaded slots: removes up to their outstanding ants' worth of accessible blocks.",
     blast: 'Removes up to 25 accessible blocks, biased to the colours with the most outside.',
     slot: 'Adds one extra active slot pocket for this level (up to 6 slots).',
   };
@@ -473,7 +471,6 @@
     const [cx, cy] = cellCenter(cellIdx);
     let count = reducedMotion ? 2 : 7;
     if (by === 'blast') count = reducedMotion ? 3 : 10;
-    else if (by === 'quick') count = reducedMotion ? 2 : 5;
     else if (by === 'bonus') count = reducedMotion ? 3 : 8;
     const radius = Math.max(1.2, view.cell * 0.2);
     for (let i = 0; i < count; i++) {
@@ -2064,7 +2061,6 @@
       shakeButton(btn);
       if (res.reason === 'empty') showToast('No ' + BOOSTER_LABELS[kind] + ' charges left');
       else if (res.reason === 'noop') showToast('Nothing to do right now');
-      else if (res.reason === 'full') showToast('Slots already full');
       else if (res.reason === 'max') showToast('All slots are already active');
       return;
     }
@@ -2075,9 +2071,6 @@
       buildSlotDom();
       rebuildStaticCanvases();
       showToast('Extra slot added', 900);
-    }
-    if (res.kind === 'autoload' && res.loaded && res.loaded.length) {
-      // subtle pop on the newly filled slots handled by DOM refresh
     }
     refreshAllDom();
     stateDirty = true;

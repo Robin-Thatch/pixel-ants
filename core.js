@@ -22,7 +22,7 @@
   // Levels no longer unlock extra slot pockets; every level starts with the
   // base three active slots. The Extra Slot booster adds more when needed.
   const SLOT_UNLOCK_LEVELS = [1, 1, 1];
-  const BOOSTER_KINDS = ['bonus', 'autoload', 'quick', 'blast', 'slot'];
+  const BOOSTER_KINDS = ['bonus', 'blast', 'slot'];
   const BOOSTER_START_CHARGES = 2;
   const BONUS_REMOVE = 12;
   const BLAST_REMOVE = 25;
@@ -626,7 +626,13 @@
     const all = pucks.map((p) => Object.assign({}, p));
     const groups = [];
     if (level < 2 || all.length < 8) {
-      const ordered = layoutTrayColumns(all, groups, colorDepth, rng);
+      const ordered = all.map((p) => ({
+        id: p.id,
+        color: p.color,
+        count: p.count,
+        groupId: p.groupId == null ? null : p.groupId,
+        column: null,
+      }));
       return { pucks: ordered, groups: [] };
     }
 
@@ -697,10 +703,569 @@
       }
     }
 
-    const ordered = layoutTrayColumns(all, groups, colorDepth, rng);
+    const ordered = all.map((p) => ({
+      id: p.id,
+      color: p.color,
+      count: p.count,
+      groupId: p.groupId == null ? null : p.groupId,
+      column: null,
+    }));
     const groupsOrdered = groups.map((g) => ({ id: g.id, puckIds: g.puckIds.slice() }));
     groupsOrdered.sort((a, b) => a.id - b.id);
     return { pucks: ordered, groups: groupsOrdered };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Booster-free solvability planner (ideal tray access -> constructed layout)
+  // ---------------------------------------------------------------------------
+
+  // Exact drain of all pending work using batched ant resolution. Matches
+  // stepSim(state, hugeDt) while avoiding ant path/event allocation.
+  function fastDrain(state) {
+    if (state.complete) return;
+    if (state.ants.length) throw new Error('fastDrain expects a settled state');
+    const w = state.w;
+    const h = state.h;
+    const n = w * h;
+    const palette = state.palette;
+    const dummyEvents = [];
+    let pending = [];
+    const dist = state._dist;
+    const queue = state._queue;
+    const cost = state._parent;
+    for (let guardTick = 0; guardTick < 5000; guardTick++) {
+      let boardChanged = false;
+      for (let k = pending.length - 1; k >= 0; k--) {
+        const target = pending[k].target;
+        state.reserved[target] = 0;
+        const v = state.grid[target];
+        if (v !== 0) {
+          const color = palette[v - 1];
+          state.grid[target] = 0;
+          state.remaining--;
+          state.remainingByColor[color]--;
+          state.boardVersion++;
+          boardChanged = true;
+          if (state.remaining <= 0 && !state.complete) state.complete = true;
+        }
+      }
+      pending = [];
+      resolveCompletedGroups(state, dummyEvents);
+      if (state.complete) {
+        wakeStalled(state);
+        return;
+      }
+      let anyActive = false;
+      for (let si = 0; si < state.slotCount; si++) {
+        const s0 = state.slots[si];
+        if (s0 && s0.count > 0) {
+          anyActive = true;
+          break;
+        }
+      }
+      if (!anyActive) return;
+      dist.fill(-1);
+      let head = 0;
+      let tail = 0;
+      const w1 = w - 1;
+      const h1 = h - 1;
+      for (let x = 0; x < w; x++) {
+        if (state.grid[x] === 0) {
+          dist[x] = 0;
+          queue[tail++] = x;
+        }
+        const b = h1 * w + x;
+        if (state.grid[b] === 0 && dist[b] === -1) {
+          dist[b] = 0;
+          queue[tail++] = b;
+        }
+      }
+      for (let y = 1; y < h1; y++) {
+        const l = y * w;
+        if (state.grid[l] === 0 && dist[l] === -1) {
+          dist[l] = 0;
+          queue[tail++] = l;
+        }
+        const r = l + w1;
+        if (state.grid[r] === 0 && dist[r] === -1) {
+          dist[r] = 0;
+          queue[tail++] = r;
+        }
+      }
+      while (head < tail) {
+        const cur = queue[head++];
+        const x = cur % w;
+        const y = (cur / w) | 0;
+        const d = dist[cur] + 1;
+        if (x > 0) {
+          const nb = cur - 1;
+          if (state.grid[nb] === 0 && dist[nb] === -1) {
+            dist[nb] = d;
+            queue[tail++] = nb;
+          }
+        }
+        if (x < w1) {
+          const nb = cur + 1;
+          if (state.grid[nb] === 0 && dist[nb] === -1) {
+            dist[nb] = d;
+            queue[tail++] = nb;
+          }
+        }
+        if (y > 0) {
+          const nb = cur - w;
+          if (state.grid[nb] === 0 && dist[nb] === -1) {
+            dist[nb] = d;
+            queue[tail++] = nb;
+          }
+        }
+        if (y < h1) {
+          const nb = cur + w;
+          if (state.grid[nb] === 0 && dist[nb] === -1) {
+            dist[nb] = d;
+            queue[tail++] = nb;
+          }
+        }
+      }
+      const accByIndex = new Array(palette.length);
+      for (let p2 = 0; p2 < palette.length; p2++) accByIndex[p2] = [];
+      for (let y = 0; y < h; y++) {
+        const rowBase = y * w;
+        for (let x = 0; x < w; x++) {
+          const cell = rowBase + x;
+          const v = state.grid[cell];
+          if (v === 0) continue;
+          let minD = Infinity;
+          if (x > 0 && dist[cell - 1] >= 0 && dist[cell - 1] < minD) minD = dist[cell - 1];
+          if (x < w1 && dist[cell + 1] >= 0 && dist[cell + 1] < minD) minD = dist[cell + 1];
+          if (y > 0 && dist[cell - w] >= 0 && dist[cell - w] < minD) minD = dist[cell - w];
+          if (y < h1 && dist[cell + w] >= 0 && dist[cell + w] < minD) minD = dist[cell + w];
+          if (minD === Infinity) continue;
+          cost[cell] = minD + 1;
+          accByIndex[v - 1].push(cell);
+        }
+      }
+      let spawnedAny = false;
+      for (let si = 0; si < state.slotCount; si++) {
+        const slot = state.slots[si];
+        if (!slot) continue;
+        if (slot.count <= 0) {
+          if (slot.groupId == null) state.slots[si] = null;
+          continue;
+        }
+        if (slot.wake) slot.wake = false;
+        const pidx = palette.indexOf(slot.color);
+        const cells = pidx >= 0 ? accByIndex[pidx] : [];
+        let guardSpawn = 0;
+        while (guardSpawn < 16 && slot.count > 0 && state.slots[si] === slot) {
+          guardSpawn++;
+          let bestCell = -1;
+          let bestCost = Infinity;
+          for (let j = 0; j < cells.length; j++) {
+            const cell = cells[j];
+            if (state.reserved[cell]) continue;
+            const cst = cost[cell];
+            if (cst < bestCost) {
+              bestCost = cst;
+              bestCell = cell;
+            }
+          }
+          if (bestCell < 0) {
+            if (!slot.stalled) slot.stalled = true;
+            break;
+          }
+          state.reserved[bestCell] = 1;
+          state.reservVersion++;
+          slot.stalled = false;
+          slot.count--;
+          pending.push({ target: bestCell, batchId: slot.batchId });
+          spawnedAny = true;
+          if (slot.count <= 0) {
+            if (slot.groupId == null) state.slots[si] = null;
+            break;
+          }
+        }
+      }
+      if (boardChanged) wakeStalled(state);
+      if (!pending.length && !spawnedAny) return;
+    }
+    throw new Error('fastDrain did not settle');
+  }
+
+  function makePlanScratch(n) {
+    return {
+      _reach: new Uint8Array(n),
+      _acc: new Uint8Array(n),
+      _queue: new Int32Array(n),
+      _dist: new Int32Array(n),
+      _parent: new Int32Array(n),
+    };
+  }
+
+  function clonePlanState(st, scratch) {
+    return {
+      levelNumber: st.levelNumber,
+      level: st.level,
+      w: st.w,
+      h: st.h,
+      palette: st.palette,
+      grid: new Uint8Array(st.grid),
+      totalBlocks: st.totalBlocks,
+      remaining: st.remaining,
+      remainingByColor: Object.assign({}, st.remainingByColor),
+      slotCount: st.slotCount,
+      slots: st.slots.map((s) => (s ? Object.assign({}, s) : null)),
+      tray: st.tray.map((p) => Object.assign({}, p)),
+      ants: [],
+      charges: st.charges,
+      speed: st.speed,
+      complete: st.complete,
+      boardVersion: st.boardVersion,
+      reservVersion: st.reservVersion,
+      nextPuckId: st.nextPuckId,
+      nextBatchId: st.nextBatchId,
+      nextAntId: st.nextAntId,
+      rngState: st.rngState,
+      reserved: new Uint8Array(st.reserved),
+      _reach: scratch._reach,
+      _acc: scratch._acc,
+      _queue: scratch._queue,
+      _dist: scratch._dist,
+      _parent: scratch._parent,
+      access: null,
+    };
+  }
+
+  function planMoveIdToTop(st, id) {
+    const idx = st.tray.findIndex((q) => q.id === id);
+    if (idx < 0) return false;
+    const p = st.tray[idx];
+    st.tray.splice(idx, 1);
+    const ci = st.tray.findIndex((q) => q.column >= p.column);
+    st.tray.splice(ci < 0 ? st.tray.length : ci, 0, p);
+    return true;
+  }
+
+  function planOpenCounts(st) {
+    const a = getAccess(st);
+    const m = {};
+    for (const key of st.palette) m[key] = (a.byColor[key] || []).length;
+    return m;
+  }
+
+  function planAttempt(baseState, seed, mode, scratch) {
+    const next = mulberry32(seed >>> 0);
+    const st = clonePlanState(baseState, scratch);
+    const plan = [];
+    let steps = 0;
+    while (!st.complete && steps < 400) {
+      const free = st.slots.filter((s) => !s).length;
+      if (free <= 0) return null;
+      const open = planOpenCounts(st);
+      const singles = [];
+      const groups = [];
+      for (const p of st.tray) {
+        if (p.groupId != null) continue;
+        const oc = open[p.color] || 0;
+        if (oc <= 0) continue;
+        const fit = Math.min(oc, p.count);
+        const full = oc >= p.count;
+        let score = (full ? 1000 : 200) + fit * 2;
+        if (mode === 1) score += oc * 0.5;
+        else if (mode === 2) score -= oc * 0.3;
+        else if (mode === 3) score = full ? 2000 - p.count : oc * 3;
+        else if (mode === 4) score = (full ? 1500 : 100) + oc;
+        singles.push({ m: { type: 'single', id: p.id }, score });
+      }
+      for (const g of getGroups(st)) {
+        if (g.pucks.length > free) continue;
+        let any = false;
+        let fit = 0;
+        let allFit = true;
+        for (const p of g.pucks) {
+          const oc = open[p.color] || 0;
+          if (oc > 0) any = true;
+          fit += Math.min(oc, p.count);
+          if (oc < p.count) allFit = false;
+        }
+        if (!any) continue;
+        let score = 500 + fit + g.pucks.length * 10 + (allFit ? 300 : 0);
+        if (mode === 1) score += g.pucks.length * 150;
+        else if (mode === 2) score -= g.pucks.length * 40;
+        else if (mode === 3) score += allFit ? 800 : 0;
+        else if (mode === 4) score = 1000 + fit;
+        groups.push({ m: { type: 'group', id: g.id }, score });
+      }
+      const pool = singles.concat(groups);
+      if (!pool.length) return null;
+      let maxScore = -Infinity;
+      for (const o of pool) if (o.score > maxScore) maxScore = o.score;
+      let best = null;
+      let bestVal = -Infinity;
+      for (const o of pool) {
+        let v;
+        if (mode === 5) v = next() * 1000;
+        else if (mode === 6) v = o.score / (maxScore || 1) + next() * 1.2;
+        else v = o.score + next() * (mode === 0 ? 100 : maxScore * 0.9);
+        if (v > bestVal) {
+          bestVal = v;
+          best = o.m;
+        }
+      }
+      if (best.type === 'single') {
+        if (!planMoveIdToTop(st, best.id)) return null;
+        const r = loadPuck(st, best.id, null);
+        if (!r.ok) return null;
+      } else {
+        const g = getGroups(st).find((gr) => gr.id === best.id);
+        if (!g) return null;
+        const free2 = st.slots.filter((s) => !s).length;
+        if (g.pucks.length > free2) return null;
+        const ids = g.pucks.map((p) => p.id);
+        for (const id of ids) if (!planMoveIdToTop(st, id)) return null;
+        const r = loadPuck(st, ids[0], null);
+        if (!r.ok) return null;
+      }
+      plan.push(best);
+      if (!st.complete) fastDrain(st);
+      steps++;
+    }
+    return st.complete ? plan : null;
+  }
+
+  function planGreedy(baseState, levelNumber, attempts, scratch, salt) {
+    for (let a = 0; a < attempts; a++) {
+      const seed = ((Math.imul(levelNumber, 2654435761) ^ Math.imul(a + 1, 0x9e3779b1) ^ Math.imul(salt + 1, 0x85ebca6b)) >>> 0);
+      const plan = planAttempt(baseState, seed, a % 7, scratch);
+      if (plan) return plan;
+    }
+    return null;
+  }
+
+  function applyGroupRepair(pucks, groups, kind) {
+    const byId = new Map(pucks.map((p) => [p.id, p]));
+    if (kind === 'triplesToPairs') {
+      const out = [];
+      for (const g of groups) {
+        if (g.puckIds.length <= 2) {
+          out.push({ id: g.id, puckIds: g.puckIds.slice() });
+        } else {
+          const keep = g.puckIds.slice(0, 2);
+          for (const pid of g.puckIds.slice(2)) {
+            const p = byId.get(pid);
+            if (p) p.groupId = null;
+          }
+          out.push({ id: g.id, puckIds: keep });
+        }
+      }
+      return out;
+    }
+    if (kind === 'dropTriples') {
+      const out = [];
+      for (const g of groups) {
+        if (g.puckIds.length >= 3) {
+          for (const pid of g.puckIds) {
+            const p = byId.get(pid);
+            if (p) p.groupId = null;
+          }
+        } else {
+          out.push({ id: g.id, puckIds: g.puckIds.slice() });
+        }
+      }
+      return out;
+    }
+    if (kind === 'nogroups') {
+      for (const p of pucks) p.groupId = null;
+      return [];
+    }
+    return groups;
+  }
+
+  function layoutFromPlan(pucks, groups, plan, startAccessColors) {
+    const byId = new Map(pucks.map((p) => [p.id, p]));
+    const groupById = new Map(groups.map((g) => [g.id, g]));
+    const units = [];
+    for (const mv of plan) {
+      if (mv.type === 'single') {
+        const p = byId.get(mv.id);
+        if (!p) throw new Error('plan references missing puck ' + mv.id);
+        units.push({ kind: 's', pucks: [p] });
+      } else {
+        const g = groupById.get(mv.id);
+        if (!g) throw new Error('plan references missing group ' + mv.id);
+        const members = g.puckIds.map((id) => byId.get(id));
+        if (members.some((m) => !m)) throw new Error('group references missing puck');
+        units.push({ kind: 'g', pucks: members });
+      }
+    }
+    let availableExposed = 0;
+    let availableBuried = 0;
+    for (const p of pucks) {
+      if (p.groupId != null) continue;
+      if (startAccessColors.has(p.color)) availableExposed++;
+      else availableBuried++;
+    }
+    const baseNeedExposed = Math.min(2, availableExposed);
+    const baseNeedBuried = Math.min(2, availableBuried);
+    const colLists = [[], [], [], []];
+    const counts = [0, 0, 0, 0];
+    let failed = new Set();
+    let nodes = 0;
+    let needExposed = baseNeedExposed;
+    let needBuried = baseNeedBuried;
+    function rec(i, exposed, buried) {
+      if (i === units.length) return exposed >= needExposed && buried >= needBuried;
+      if (++nodes > 12000) return false;
+      const sorted = counts.slice().sort((a, b) => a - b).join(',');
+      const key = i + '|' + sorted + '|' + exposed + '|' + buried;
+      if (failed.has(key)) return false;
+      const u = units[i];
+      if (u.kind === 's') {
+        const p = u.pucks[0];
+        const isExposed = startAccessColors.has(p.color);
+        const isBuried = !isExposed;
+        const order = [0, 1, 2, 3];
+        const scoreCol = (c) => {
+          const cnt = counts[c];
+          if (cnt === 0) {
+            if (isBuried && buried < needBuried) return -1000;
+            if (isExposed && exposed < needExposed) return -900;
+            if (exposed < needExposed || buried < needBuried) return 500;
+          }
+          return cnt;
+        };
+        order.sort((a, b) => scoreCol(a) - scoreCol(b) || a - b);
+        const tried = new Set();
+        for (const c of order) {
+          const cnt = counts[c];
+          if (tried.has(cnt)) continue;
+          tried.add(cnt);
+          let nex = exposed;
+          let nbur = buried;
+          if (cnt === 0) {
+            if (isExposed) nex = Math.min(needExposed, exposed + 1);
+            else nbur = Math.min(needBuried, buried + 1);
+          }
+          counts[c]++;
+          colLists[c].push(p);
+          if (rec(i + 1, nex, nbur)) return true;
+          colLists[c].pop();
+          counts[c]--;
+        }
+        failed.add(key);
+        return false;
+      }
+      const m = u.pucks.length;
+      const byCount = new Map();
+      for (let c = 0; c < 4; c++) {
+        const v = counts[c];
+        if (!byCount.has(v)) byCount.set(v, []);
+        byCount.get(v).push(c);
+      }
+      const vals = Array.from(byCount.keys()).sort((a, b) => {
+        const pa = a === 0 && (exposed < needExposed || buried < needBuried) ? 1 : 0;
+        const pb = b === 0 && (exposed < needExposed || buried < needBuried) ? 1 : 0;
+        return pa - pb || a - b;
+      });
+      for (const v of vals) {
+        const cols = byCount.get(v);
+        if (cols.length < m) continue;
+        const chosen = cols.slice(0, m);
+        for (let j = 0; j < m; j++) {
+          const c = chosen[j];
+          counts[c]++;
+          colLists[c].push(u.pucks[j]);
+        }
+        if (rec(i + 1, exposed, buried)) return true;
+        for (let j = m - 1; j >= 0; j--) {
+          const c = chosen[j];
+          colLists[c].pop();
+          counts[c]--;
+        }
+      }
+      failed.add(key);
+      return false;
+    }
+    function resetSearch(nexp, nbur) {
+      needExposed = nexp;
+      needBuried = nbur;
+      failed = new Set();
+      nodes = 0;
+      colLists[0].length = 0;
+      colLists[1].length = 0;
+      colLists[2].length = 0;
+      colLists[3].length = 0;
+      counts[0] = counts[1] = counts[2] = counts[3] = 0;
+      return rec(0, 0, 0);
+    }
+    if (!resetSearch(baseNeedExposed, baseNeedBuried) &&
+        !resetSearch(baseNeedExposed, 0) &&
+        !resetSearch(0, 0)) {
+      throw new Error('could not assign tray layout for plan');
+    }
+    const ordered = [];
+    for (let c = 0; c < TRAY_COLUMNS; c++) {
+      for (const p of colLists[c]) {
+        ordered.push({
+          id: p.id,
+          color: p.color,
+          count: p.count,
+          groupId: p.groupId == null ? null : p.groupId,
+          column: c,
+        });
+      }
+    }
+    const groupsOut = groups.map((g) => ({ id: g.id, puckIds: g.puckIds.slice() }));
+    groupsOut.sort((a, b) => a.id - b.id);
+    return { pucks: ordered, groups: groupsOut };
+  }
+
+  function ensureSolvableTray(levelNumber, w, h, grid, palette, counts, totalBlocks, puckData) {
+    const pucks = puckData.pucks.map((p) => ({
+      id: p.id,
+      color: p.color,
+      count: p.count,
+      groupId: p.groupId == null ? null : p.groupId,
+      column: null,
+    }));
+    let groups = puckData.groups.map((g) => ({ id: g.id, puckIds: g.puckIds.slice() }));
+    const scratch = makePlanScratch(w * h);
+    const start = computeStartAccess({ number: levelNumber, w, h, grid, palette });
+    const stages = [
+      { attempts: levelNumber === 1 ? 2 : 3, repair: null },
+      { attempts: 4, repair: 'triplesToPairs' },
+      { attempts: 4, repair: 'dropTriples' },
+      { attempts: 8, repair: 'nogroups' },
+    ];
+    for (let si = 0; si < stages.length; si++) {
+      const stage = stages[si];
+      if (stage.repair) groups = applyGroupRepair(pucks, groups, stage.repair);
+      const prov = {
+        number: levelNumber,
+        w,
+        h,
+        grid,
+        palette,
+        counts,
+        totalBlocks,
+        pucks,
+        groups,
+      };
+      const baseState = createStateFromLevel(prov, { speed: 3, slotCount: BASE_SLOTS });
+      for (let a = 0; a < stage.attempts; a++) {
+        const seed = ((Math.imul(levelNumber, 2654435761) ^ Math.imul(a + 1, 0x9e3779b1) ^ Math.imul(si + 1, 0x85ebca6b)) >>> 0);
+        const plan = planAttempt(baseState, seed, a % 7, scratch);
+        if (!plan) continue;
+        try {
+          const laid = layoutFromPlan(pucks, groups, plan, start.accessColors);
+          laid.plan = plan;
+          return laid;
+        } catch (err) {
+          // This particular plan order cannot be aligned across the four
+          // tray columns; try the next planning attempt.
+        }
+      }
+    }
+    throw new Error('level ' + levelNumber + ' could not be laid out with a booster-free plan');
   }
 
   // ---------------------------------------------------------------------------
@@ -857,6 +1422,7 @@
     for (let i = 0; i < n; i++) if (grid[i]) totalBlocks++;
 
     const puckData = buildPucksAndGroups(level, counts, palette, colorDepth);
+    const trayData = ensureSolvableTray(level, w, h, grid, palette, counts, totalBlocks, puckData);
 
     // Poetic deterministic name
     const nameRng = makeRng(seed ^ 0x1234abcd);
@@ -874,8 +1440,8 @@
       colors: effectiveColors,
       totalBlocks,
       counts,
-      pucks: puckData.pucks,
-      groups: puckData.groups,
+      pucks: trayData.pucks,
+      groups: trayData.groups,
       name,
       seed,
       motif,
@@ -885,6 +1451,11 @@
       maxDepth,
     };
 
+    Object.defineProperty(out, 'boosterFreePlan', {
+      value: trayData.plan,
+      enumerable: false,
+      configurable: true,
+    });
     validateLevel(out);
     return out;
   }
@@ -1553,30 +2124,6 @@
     void state;
   }
 
-  function shuffleTrayColumns(state) {
-    const columns = getTrayColumns(state);
-    const perm = [];
-    for (let c = 0; c < TRAY_COLUMNS; c++) perm.push(c);
-    for (let i = perm.length - 1; i > 0; i--) {
-      const j = Math.floor(stateRand(state) * (i + 1));
-      const tmp = perm[i];
-      perm[i] = perm[j];
-      perm[j] = tmp;
-    }
-    const nextColumns = [];
-    for (let c = 0; c < TRAY_COLUMNS; c++) nextColumns.push([]);
-    for (let c = 0; c < TRAY_COLUMNS; c++) {
-      for (const p of columns[c]) {
-        p.column = perm[c];
-        nextColumns[perm[c]].push(p);
-      }
-    }
-    state.tray.length = 0;
-    for (let c = 0; c < TRAY_COLUMNS; c++) {
-      for (const p of nextColumns[c]) state.tray.push(p);
-    }
-  }
-
   function wakeStalled(state) {
     for (let i = 0; i < state.slotCount; i++) {
       const s = state.slots[i];
@@ -2024,113 +2571,6 @@
     return { ok: true, kind: 'blast', removed, events };
   }
 
-  function boosterQuick(state) {
-    const indices = [];
-    for (let i = 0; i < state.slotCount; i++) if (state.slots[i]) indices.push(i);
-    if (!indices.length) return { ok: false, reason: 'noop' };
-    const events = [];
-    const removed = [];
-
-    for (const si of indices) {
-      const slot = state.slots[si];
-      if (!slot) continue;
-      // Fold this batch's walking ants back into its unspawned count.
-      let folded = 0;
-      const keep = [];
-      for (const ant of state.ants) {
-        if (ant.batchId === slot.batchId) {
-          folded++;
-          state.reserved[ant.target] = 0;
-          events.push({
-            type: 'despawn',
-            antId: ant.id,
-            slotIndex: ant.slotIndex,
-            batchId: ant.batchId,
-            color: ant.color,
-            target: ant.target,
-            reason: 'quick',
-          });
-        } else {
-          keep.push(ant);
-        }
-      }
-      state.ants = keep;
-      slot.count += folded;
-      const color = slot.color;
-
-      while (slot.count > 0 && !state.complete) {
-        const access = getAccess(state);
-        const cells = access.byColor[color];
-        if (!cells || !cells.length) break;
-        const j = Math.floor(stateRand(state) * cells.length);
-        const cell = cells[j];
-        let targeted = -1;
-        for (let a = 0; a < state.ants.length; a++) {
-          if (state.ants[a].target === cell) {
-            targeted = a;
-            break;
-          }
-        }
-        if (targeted >= 0) {
-          // Removing a block another batch had reserved consumes that ant's credit.
-          despawnAnt(state, targeted, 'squashed', events);
-        } else {
-          slot.count--;
-        }
-        const v = state.grid[cell];
-        const col = state.palette[v - 1];
-        removeBlockInternal(state, cell, 'quick', events, 0);
-        removed.push({ cell, color: col });
-      }
-
-      if (state.slots[si] === slot) {
-        if (slot.count <= 0) {
-          if (slot.groupId == null) {
-            state.slots[si] = null;
-            events.push({ type: 'slot-freed', slotIndex: si });
-          }
-        } else if (slot.count > 0) {
-          slot.wake = true;
-        }
-      }
-      if (state.complete) break;
-    }
-    resolveCompletedGroups(state, events);
-    wakeStalled(state);
-    if (!removed.length) return { ok: false, reason: 'noop' };
-    return { ok: true, kind: 'quick', removed, events };
-  }
-
-  function boosterAutoLoad(state) {
-    const access = getAccess(state);
-    const empty = [];
-    for (let i = 0; i < state.slotCount; i++) if (!state.slots[i]) empty.push(i);
-    if (!empty.length) return { ok: false, reason: 'full' };
-    const eligible = new Set();
-    for (const key of state.palette) {
-      if (access.byColor[key] && access.byColor[key].length > 0) eligible.add(key);
-    }
-    const loaded = [];
-    for (const si of empty) {
-      const cand = [];
-      for (let i = 0; i < state.tray.length; i++) {
-        const p = state.tray[i];
-        if (p.groupId != null) continue;
-        if (!isFirstRowPuck(state, p)) continue;
-        if (p.count > 0 && eligible.has(p.color)) cand.push(i);
-      }
-      if (!cand.length) break;
-      const pickIdx = cand[Math.floor(stateRand(state) * cand.length)];
-      const puck = state.tray.splice(pickIdx, 1)[0];
-      const slot = makeSlot(state, si, puck, null);
-      state.slots[si] = slot;
-      loaded.push({ puckId: puck.id, color: puck.color, count: puck.count, slotIndex: si, batchId: slot.batchId });
-    }
-    if (!loaded.length) return { ok: false, reason: 'noop' };
-    shuffleTrayColumns(state);
-    return { ok: true, kind: 'autoload', loaded, shuffled: true };
-  }
-
   function boosterExtraSlot(state) {
     if (state.slotCount >= MAX_SLOTS) return { ok: false, reason: 'max' };
     const slotIndex = state.slotCount;
@@ -2145,8 +2585,6 @@
     if ((state.charges[kind] || 0) <= 0) return { ok: false, reason: 'empty' };
     let result;
     if (kind === 'bonus') result = boosterBonus(state);
-    else if (kind === 'autoload') result = boosterAutoLoad(state);
-    else if (kind === 'quick') result = boosterQuick(state);
     else if (kind === 'blast') result = boosterBlast(state);
     else if (kind === 'slot') result = boosterExtraSlot(state);
     else result = { ok: false, reason: 'unknown' };
@@ -2766,6 +3204,7 @@
     getSlotGroups,
     loadPuck,
     cancelSlot,
+    fastDrain,
     hasProgressMove,
     isStuck,
     useBooster,
