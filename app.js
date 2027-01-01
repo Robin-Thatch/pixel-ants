@@ -144,6 +144,7 @@
   const $slotRow = $('#slot-row');
   const $slotRodLayer = $('#slot-rod-layer');
   const $hintToast = $('#hint-toast');
+  const $trayArea = $('#tray-area');
   const $trayScroll = $('#tray-scroll');
   const $trayInner = $('#tray-inner');
   const $trayGrid = $('#tray-grid');
@@ -241,8 +242,8 @@
       canvas.width = W;
       canvas.height = H;
     }
-    const holeH = Math.round(Math.min(cssH * 0.115, 26) * dpr);
-    const margin = Math.round(Math.min(cssW * 0.045, 13) * dpr);
+    const holeH = Math.round(Math.min(cssH * 0.08, 18) * dpr);
+    const margin = Math.round(Math.min(cssW * 0.012, 4) * dpr);
     const availW = W - margin * 2;
     const availH = H - holeH - margin * 2;
     let cell = Math.floor(Math.min(availW / state.w, availH / state.h));
@@ -620,7 +621,7 @@
   function flyerWidthPx() {
     if (!view) return 12;
     const sCss = antSize() / view.dpr;
-    return clamp(sCss * 1.9, 10, 20);
+    return clamp(sCss * 1.9, 14, 28);
   }
 
   function createFlyerEl(bodyHex, crumbHex) {
@@ -988,7 +989,7 @@
 
   function antSize() {
     if (!view) return 8;
-    return Math.max(5 * view.dpr, Math.min(10 * view.dpr, view.cell * 0.66));
+    return Math.max(7 * view.dpr, Math.min(15 * view.dpr, view.cell * 0.95));
   }
 
   function pathPoint(path, progress) {
@@ -1033,8 +1034,8 @@
   function drawAmbientAnts(ctx, timeSec) {
     if (!visual || !view) return;
     const v = view;
-    const s = antSize() * 0.78;
-    const offsetUnit = Math.max(3 * v.dpr, v.cell * 0.5);
+    const s = antSize() * 0.88;
+    const offsetUnit = Math.max(2 * v.dpr, Math.min(v.cell * 0.5, v.margin * 0.7));
     for (const ant of visual.ambient) {
       if (ant.type === 'hole') {
         const a = ant.a + visual.animTime * ant.speed;
@@ -1876,11 +1877,17 @@
     return $trayScroll.scrollHeight > $trayScroll.clientHeight + 2;
   }
 
+  function updateTrayMoreCue() {
+    const moreBelow = $trayScroll.scrollHeight - $trayScroll.scrollTop - $trayScroll.clientHeight > 4;
+    $trayArea.classList.toggle('has-more', moreBelow);
+  }
+
   function updateTrayScrollMode() {
     // When the tray overflows, touch drags scroll natively (touch-action: pan-y);
     // when every puck fits, touch drags can pull pucks directly to slots.
     const allowDrag = !trayNeedsScroll();
     $trayScroll.classList.toggle('allow-drag', allowDrag);
+    updateTrayMoreCue();
   }
 
   function attachPuckHandlers(el, puckId) {
@@ -2587,6 +2594,7 @@
       onModalAction(target.dataset.action, target);
     });
     $trayScroll.addEventListener('scroll', function () {
+      updateTrayMoreCue();
       redrawRods();
     }, { passive: true });
     window.addEventListener('resize', function () {

@@ -19,6 +19,8 @@
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
   --puck: clamp(44px, min(16.4vw, 6.8vh), 62px);
   --slot: clamp(40px, min(12.2vw, 7.9vh), 58px);
+  --tray-gap-y: clamp(4px, 0.9vh, 8px);
+  --tray-gap-x: clamp(2px, 0.8vw, 8px);
 }
 
 * {
@@ -100,13 +102,13 @@ button:focus-visible {
   inset: 0;
   z-index: 1;
   width: 100%;
-  max-width: 460px;
+  max-width: 520px;
   margin: 0 auto;
   height: 100dvh;
   display: flex;
   flex-direction: column;
-  padding: calc(6px + env(safe-area-inset-top, 0px)) 10px calc(6px + env(safe-area-inset-bottom, 0px));
-  gap: clamp(4px, 0.9vh, 8px);
+  padding: calc(3px + env(safe-area-inset-top, 0px)) 2px calc(3px + env(safe-area-inset-bottom, 0px));
+  gap: clamp(3px, 0.6vh, 5px);
   touch-action: manipulation;
   overflow: hidden;
 }
@@ -120,8 +122,8 @@ button:focus-visible {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: clamp(32px, 5vh, 42px);
-  padding: 0 2px;
+  min-height: clamp(30px, 4.4vh, 38px);
+  padding: 0 4px;
 }
 
 .level-label {
@@ -184,7 +186,7 @@ button:focus-visible {
  * ------------------------------------------------------------------------- */
 
 #board-area {
-  flex: 1.25 1 0;
+  flex: 1 1 0;
   min-height: 0;
   display: flex;
 }
@@ -193,7 +195,7 @@ button:focus-visible {
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
-  border-radius: clamp(14px, 3.4vw, 20px);
+  border-radius: clamp(10px, 2.6vw, 14px);
   overflow: hidden;
   background:
     repeating-linear-gradient(
@@ -232,7 +234,7 @@ canvas#board {
   display: flex;
   justify-content: center;
   align-items: center;
-  padding: 2px 0;
+  padding: 1px 0;
 }
 
 #slot-box {
@@ -414,9 +416,9 @@ canvas#board {
 
 .perched-ant {
   position: absolute;
-  top: -30%;
+  top: -36%;
   left: 50%;
-  width: 62%;
+  width: 70%;
   height: auto;
   transform: translateX(-52%) rotate(-7deg);
   filter: drop-shadow(0 1px 1px rgba(20, 8, 2, 0.45));
@@ -512,9 +514,27 @@ canvas#board {
  * ------------------------------------------------------------------------- */
 
 #tray-area {
-  flex: 1 1 0;
+  position: relative;
+  flex: 0 0 auto;
   min-height: 0;
   display: flex;
+}
+
+/* Small cue that more circle rows are hidden below */
+#tray-area.has-more::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 4px;
+  width: 9px;
+  height: 9px;
+  margin-left: -4px;
+  border-right: 2.5px solid rgba(255, 232, 196, 0.9);
+  border-bottom: 2.5px solid rgba(255, 232, 196, 0.9);
+  border-radius: 2px;
+  transform: rotate(45deg);
+  filter: drop-shadow(0 1px 1px rgba(40, 18, 4, 0.65));
+  pointer-events: none;
 }
 
 #tray-scroll {
@@ -523,7 +543,8 @@ canvas#board {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 7px 6px;
+  padding: 4px 4px;
+  max-height: calc(3 * var(--puck) + 2 * var(--tray-gap-y) + 8px);
   border-radius: clamp(14px, 3.4vw, 18px);
   background: linear-gradient(180deg, rgba(72, 38, 14, 0.46), rgba(72, 38, 14, 0.26));
   box-shadow:
@@ -554,7 +575,7 @@ canvas#board {
   z-index: 1;
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: clamp(4px, 1vh, 9px) clamp(2px, 0.8vw, 8px);
+  gap: var(--tray-gap-y) var(--tray-gap-x);
   justify-items: center;
   align-items: start;
   align-content: start;
@@ -565,7 +586,7 @@ canvas#board {
   flex-direction: column;
   align-items: center;
   justify-content: flex-start;
-  gap: clamp(4px, 0.9vh, 8px);
+  gap: var(--tray-gap-y);
   width: 100%;
   min-width: 0;
 }
@@ -1420,8 +1441,8 @@ canvas#board {
 @media (max-height: 600px) {
   #app {
     gap: 3px;
-    padding-top: 4px;
-    padding-bottom: 4px;
+    padding-top: 3px;
+    padding-bottom: 3px;
   }
   .level-label {
     font-size: 18px;
