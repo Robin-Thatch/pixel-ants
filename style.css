@@ -544,7 +544,7 @@ canvas#board {
   overflow-y: auto;
   overflow-x: hidden;
   padding: 4px 4px;
-  max-height: calc(3 * var(--puck) + 2 * var(--tray-gap-y) + 8px);
+  height: calc(3 * var(--puck) + 2 * var(--tray-gap-y) + 8px);
   border-radius: clamp(14px, 3.4vw, 18px);
   background: linear-gradient(180deg, rgba(72, 38, 14, 0.46), rgba(72, 38, 14, 0.26));
   box-shadow:
